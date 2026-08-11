@@ -35,7 +35,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@types/node": "^20.11.24",
+    "@types/node": "^22.20.1",
     "@types/supertest": "^7.2.1",
     "shx": "^0.3.4",
     "supertest": "^7.2.2",
