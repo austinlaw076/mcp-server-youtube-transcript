@@ -23,8 +23,7 @@ export async function checkRuntimePrerequisites(
 ): Promise<boolean> {
   if (
     config.host !== '127.0.0.1' ||
-    !config.auth0Issuer ||
-    !config.auth0Audience ||
+    !config.proxyBearerToken ||
     !config.publicOrigin.startsWith('https://')
   ) {
     return false;

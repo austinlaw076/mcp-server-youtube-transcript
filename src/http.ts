@@ -1,16 +1,13 @@
 #!/usr/bin/env node
 import { loadHttpConfig } from './http/config.js';
-import { createAuth0Verifier } from './auth/auth0-verifier.js';
 import { createHttpMcpApp } from './http/app.js';
 import { checkRuntimePrerequisites } from './http/readiness.js';
 import { listenLoopback } from './http/transport.js';
 
 async function main(): Promise<void> {
   const config = loadHttpConfig();
-  const verifier = createAuth0Verifier({ config });
   const app = createHttpMcpApp({
     config,
-    verifier,
     ready: () => checkRuntimePrerequisites(config),
   });
   const server = await listenLoopback(app, config);

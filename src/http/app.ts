@@ -1,21 +1,14 @@
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
-import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
-import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { createTranscriptServer } from '../server.js';
 import type { ToolDependencies } from '../tools/handlers.js';
 import type { HttpConfig } from './config.js';
-import {
-  buildProtectedResourceMetadata,
-  unauthorizedWwwAuthenticate,
-} from '../auth/protected-resource.js';
 import { SlidingWindowRateLimiter } from './rate-limit.js';
 import { createRuntimeSemaphores } from '../runtime/concurrency.js';
 
 export type HttpAppDeps = {
   config: HttpConfig;
-  verifier: OAuthTokenVerifier;
   toolDeps?: ToolDependencies;
   ready?: () => boolean | Promise<boolean>;
   serverFactory?: typeof createTranscriptServer;
@@ -41,8 +34,19 @@ function validateHostOrigin(req: Request, config: HttpConfig): string | null {
   return null;
 }
 
+function hasValidProxyBearer(req: Request, expectedToken: string): boolean {
+  const authorization = req.header('authorization');
+  const match = authorization?.match(/^Bearer (.+)$/i);
+  if (!match) return false;
+
+  const expected = Buffer.from(expectedToken);
+  const provided = Buffer.from(match[1]);
+  const sameLength = provided.length === expected.length;
+  return timingSafeEqual(expected, sameLength ? provided : expected) && sameLength;
+}
+
 export function createHttpMcpApp(deps: HttpAppDeps): Express {
-  const { config, verifier } = deps;
+  const { config } = deps;
   const app = express();
   const limiter = new SlidingWindowRateLimiter(config.rateLimitPerMinute, 60_000);
   const semaphores = createRuntimeSemaphores(config.transcriptConcurrency, config.analysisConcurrency);
@@ -63,15 +67,6 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
     res.status(200).json({ ok: true });
   });
 
-  app.get('/.well-known/oauth-protected-resource', (_req, res) => {
-    res.status(200).json(buildProtectedResourceMetadata(config));
-  });
-
-  const authMiddleware = requireBearerAuth({
-    verifier,
-    resourceMetadataUrl: `${config.publicOrigin}/.well-known/oauth-protected-resource`,
-  });
-
   app.use('/mcp', (req, res, next) => {
     const invalid = validateHostOrigin(req, config);
     if (invalid) {
@@ -82,19 +77,16 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
   });
 
   app.use('/mcp', (req, res, next) => {
-    authMiddleware(req, res, (err?: unknown) => {
-      if (err) {
-        next(err);
-        return;
-      }
-      next();
-    });
+    if (!hasValidProxyBearer(req, config.proxyBearerToken)) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      res.status(401).json({ error: 'unauthorized' });
+      return;
+    }
+    next();
   });
 
   app.use('/mcp', (req, res, next) => {
-    const auth = (req as Request & { auth?: AuthInfo }).auth;
-    const subject = auth?.clientId ?? 'anonymous';
-    const limited = limiter.check(subject);
+    const limited = limiter.check('proxy');
     if (!limited.ok) {
       res.setHeader('Retry-After', String(limited.retryAfterSeconds));
       res.status(429).json({ error: 'rate_limited', retry_after: limited.retryAfterSeconds });
@@ -104,13 +96,11 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
   });
 
   const handleMcp = async (req: Request, res: Response) => {
-    const auth = (req as Request & { auth?: AuthInfo }).auth;
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
     const server = serverFactory({
       ...deps.toolDeps,
-      getAuth: () => auth,
       semaphores,
     });
     await server.connect(transport);
@@ -137,7 +127,7 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
     }
     console.error('[remote-mcp] request rejected');
     if (!res.headersSent) {
-      res.setHeader('WWW-Authenticate', unauthorizedWwwAuthenticate(config, 'invalid_token'));
+      res.setHeader('WWW-Authenticate', 'Bearer');
       res.status(401).json({ error: 'unauthorized' });
     }
   });

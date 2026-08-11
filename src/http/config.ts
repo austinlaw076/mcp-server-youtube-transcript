@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://youtube.openvm067.space';
-const DEFAULT_ALLOWED_CLAIM = 'https://youtube.openvm067.space/mcp_allowed';
 
 const positiveInt = z.coerce.number().int().positive();
 
@@ -9,9 +8,7 @@ const schema = z.object({
   host: z.string().default('127.0.0.1'),
   port: positiveInt.default(8741),
   publicOrigin: z.string().url().default(DEFAULT_PUBLIC_ORIGIN),
-  auth0Issuer: z.string().url(),
-  auth0Audience: z.string().min(1).default(DEFAULT_PUBLIC_ORIGIN),
-  allowedClaim: z.string().min(1).default(DEFAULT_ALLOWED_CLAIM),
+  proxyBearerToken: z.string().min(1),
   requestBytes: positiveInt.default(1_048_576),
   transcriptConcurrency: positiveInt.default(1),
   analysisConcurrency: positiveInt.default(1),
@@ -22,10 +19,6 @@ const schema = z.object({
 
 export type HttpConfig = z.infer<typeof schema>;
 
-function normalizeIssuer(issuer: string): string {
-  return issuer.endsWith('/') ? issuer : `${issuer}/`;
-}
-
 export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig {
   const allowTestNonprod = env.NODE_ENV === 'test' && env.REMOTE_MCP_ALLOW_NONPROD === '1';
 
@@ -33,9 +26,7 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     host: env.REMOTE_MCP_HOST ?? '127.0.0.1',
     port: env.REMOTE_MCP_PORT ?? 8741,
     publicOrigin: env.REMOTE_MCP_PUBLIC_ORIGIN ?? DEFAULT_PUBLIC_ORIGIN,
-    auth0Issuer: env.AUTH0_ISSUER,
-    auth0Audience: env.AUTH0_AUDIENCE ?? DEFAULT_PUBLIC_ORIGIN,
-    allowedClaim: env.AUTH0_ALLOWED_CLAIM ?? DEFAULT_ALLOWED_CLAIM,
+    proxyBearerToken: env.MCP_PROXY_BEARER_TOKEN,
     requestBytes: env.REMOTE_MCP_REQUEST_BYTES ?? 1_048_576,
     transcriptConcurrency: env.REMOTE_MCP_TRANSCRIPT_CONCURRENCY ?? 1,
     analysisConcurrency: env.REMOTE_MCP_ANALYSIS_CONCURRENCY ?? 1,
@@ -48,10 +39,7 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     throw new Error(`Invalid Remote MCP configuration: ${parsed.error.issues.map((i) => i.message).join('; ')}`);
   }
 
-  const config = {
-    ...parsed.data,
-    auth0Issuer: normalizeIssuer(parsed.data.auth0Issuer),
-  };
+  const config = parsed.data;
 
   if (config.host !== '127.0.0.1') {
     throw new Error('Remote MCP must bind only to loopback (127.0.0.1)');

@@ -3,7 +3,7 @@ import { loadHttpConfig } from './config.js';
 import { checkRuntimePrerequisites } from './readiness.js';
 
 const config = loadHttpConfig({
-  AUTH0_ISSUER: 'https://example.auth0.com/',
+  MCP_PROXY_BEARER_TOKEN: 'test-proxy-token',
   NODE_ENV: 'test',
   REMOTE_MCP_ALLOW_NONPROD: '1',
 });
