@@ -107,13 +107,24 @@ locally for probes and controlled end-to-end tests.
 ## OAuth 2.1 Design
 
 Auth0 will run in a dedicated MCP tenant. ChatGPT will use Authorization Code
-with PKCE S256. Before public DNS is created or Cloudflare ingress is changed,
-the dedicated tenant must pass a live ChatGPT CIMD/PKCE compatibility gate,
-including discovery, authorization, callback, and token exchange. Dynamic
-Client Registration (DCR) is not an automatic alternative: it may be used only
-after separate approval and an explicit record of the DCR ACL, permitted domain-
-level connection, third-party-client grant, audience, scopes, and successful
-live token and MCP allowlist tests.
+with PKCE S256. The compatibility gate has a deliberately staged sequence:
+
+1. Before any public route, validate the Auth0-only tenant configuration, PKCE
+   metadata, and fail-closed allowlist with local issuer/authorization tests.
+2. Only after the zstd configuration backup, loopback health proof, and proof
+   that every unauthenticated `/mcp` request fails closed, create a short-lived
+   or immediately controlled production Cloudflare route.
+3. Run live ChatGPT CIMD/PKCE discovery, authorization, callback, token
+   exchange, and tool tests at `https://youtube.openvm067.space/mcp`.
+4. On any discovery, OAuth, or tool-test failure, immediately remove or restore
+   ingress and prove the public endpoint fails closed.
+
+Dynamic Client Registration (DCR) is not an automatic alternative: it may be
+used only after separate approval and an explicit record of the DCR ACL,
+permitted domain-level connection, third-party-client grant, audience, and
+scopes. DCR must use the same controlled reachable
+`https://youtube.openvm067.space/mcp` endpoint, followed by live token and MCP
+allowlist tests under the same immediate-rollback rule.
 
 The Remote MCP server will expose protected-resource metadata at:
 
@@ -223,6 +234,12 @@ preservation-only: leave it untouched and prove local stdio `initialize` and
 `tunnel_active_organization_required` problem remains unresolved and is not a
 required live-healthy condition for this rollout.
 
+The controlled public route exposes only protected-resource metadata and the
+standards-compliant 401 challenge before authentication; it must never create a
+period in which unauthenticated MCP calls are accepted. Any failed ChatGPT
+discovery, OAuth, or tool canary triggers immediate ingress removal or backup
+restore followed by a public fail-closed probe.
+
 ## Error Handling
 
 - Missing or invalid authentication returns a standards-compliant OAuth 401
@@ -242,24 +259,33 @@ The deployment is complete only when all checks pass:
 
 1. A request to `/mcp` without a token receives OAuth discovery information and
    a standards-compliant 401 challenge.
-2. An Auth0 account outside the email allowlist cannot complete authorization.
-3. An allowlisted account can link from ChatGPT and discover all three tools.
-4. ChatGPT completes a public round trip through `get_video_info`.
-5. `get_transcript` completes and reports the actual source and engine.
-6. `analyze_video` works with `video:analyze` and fails clearly without it.
-7. Tokens with the wrong issuer, audience, expiry, allowlist claim, or scope are
+2. Before public routing, local issuer/authorization tests prove Auth0 PKCE
+   metadata and the fail-closed allowlist; an account outside the allowlist
+   cannot complete authorization.
+3. The short-lived or immediately controlled Cloudflare route is created only
+   after its zstd backup, loaded-config/container proof, local health proof, and
+   unauthenticated `/mcp` 401 proof.
+4. An allowlisted account can link from ChatGPT at the reachable production
+   endpoint and discover all three tools.
+5. ChatGPT completes a public round trip through `get_video_info`.
+6. `get_transcript` completes and reports the actual source and engine.
+7. `analyze_video` works with `video:analyze` and fails clearly without it.
+8. Tokens with the wrong issuer, audience, expiry, allowlist claim, or scope are
    rejected.
-8. Rate, body-size, and concurrency controls are exercised without blocking
+9. Rate, body-size, and concurrency controls are exercised without blocking
    health or OAuth discovery.
-9. Logs and responses are scanned for credentials and sensitive runtime data.
-10. A public Cloudflare E2E `source=whisper` canary completes and reports
+10. Logs and responses are scanned for credentials and sensitive runtime data.
+11. A public Cloudflare E2E `source=whisper` canary completes and reports
     `source=whisper`; public metadata, timeout, cancellation, and bounded
     concurrency behavior are also exercised. Groq behavior is covered with a
     fake-provider contract unless a separate provider-quota canary is approved.
-11. The untouched OpenAI Tunnel wrapper passes local stdio `initialize` and
+12. The untouched OpenAI Tunnel wrapper passes local stdio `initialize` and
     `list_tools`; its unresolved upstream organization-context issue is recorded
     but is not a required live-healthy condition.
-12. Cloudflare rollback restore is drilled from the zstd backup against the
+13. Any failed ChatGPT discovery, OAuth, or tool test immediately removes or
+    restores ingress and proves public `/mcp` fails closed; successful canaries
+    retain no prolonged unauthenticated MCP access window.
+14. Cloudflare rollback restore is drilled from the zstd backup against the
     exact route, with all existing hostname regressions rechecked.
 
 Local unit and integration tests are necessary but do not constitute completion
@@ -267,9 +293,11 @@ without a real ChatGPT OAuth link and tool-call round trip.
 
 ## Risks and Mitigations
 
-- **Auth0 incompatibility:** Require the live dedicated-tenant ChatGPT
-  CIMD/PKCE gate before public DNS; DCR is a separately approved, fully recorded
-  fallback with live token and allowlist evidence.
+- **Auth0 incompatibility:** Prove tenant-only PKCE metadata and allowlist
+  behavior before routing, then run the live CIMD/PKCE gate only through the
+  controlled reachable production endpoint. DCR is a separately approved,
+  fully recorded fallback on that same endpoint with live token and allowlist
+  evidence.
 - **Public quota abuse:** Enforce allowlist, claim, scopes, rate limits, and
   separate concurrency gates.
 - **Transport refactor regression:** Keep tool handlers transport-independent

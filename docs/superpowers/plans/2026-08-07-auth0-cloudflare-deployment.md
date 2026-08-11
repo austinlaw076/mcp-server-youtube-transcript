@@ -36,7 +36,7 @@
 
 **Interfaces:**
 - Produces: dedicated tenant issuer, API audience, scopes, fail-closed Action,
-  and a live-proven ChatGPT CIMD/PKCE registration gate before public DNS
+  and Auth0-only PKCE/allowlist evidence before any public route
 
 - [ ] **Step 1: Create the dedicated tenant in the Auth0 dashboard**
 
@@ -46,19 +46,23 @@ Create one production tenant dedicated to this MCP service. Record only its publ
 
 Set identifier/audience to `https://youtube.openvm067.space`, signing algorithm RS256, and permissions `transcript:read` plus `video:analyze`.
 
-- [ ] **Step 3: Pass the mandatory live CIMD/PKCE gate before public DNS**
 
-Using the dedicated tenant, complete a live ChatGPT CIMD Authorization Code +
-PKCE S256 flow: metadata discovery, authorization, callback, token exchange,
-and an allowlisted MCP discovery request. Record redacted evidence. Do not
-create public DNS or alter Cloudflare ingress until this gate passes.
+- [ ] **Step 3: Validate Auth0-only PKCE and allowlist before public routing**
+
+Before public DNS/ingress, validate dedicated-tenant issuer and PKCE metadata,
+authorization behavior, and the fail-closed Action with local
+issuer/authorization tests. Record redacted evidence for verified allowlisted,
+non-allowlisted, missing-email, and unverified-email cases. This is not the
+ChatGPT CIMD discovery gate, because ChatGPT needs the later reachable endpoint.
 
 - [ ] **Step 4: Use DCR only under separate approval, if CIMD cannot pass**
 
 DCR is a fallback only after explicit approval. Before enabling it, record the
 DCR ACL, permitted domain-level connection, third-party-client grant, audience,
-scopes, and exact ChatGPT callback URL. Then prove live token issuance and MCP
-allowlist acceptance/denial tests; otherwise stop the rollout.
+scopes, and exact ChatGPT callback URL. It must use the same later controlled
+reachable `https://youtube.openvm067.space/mcp` endpoint as CIMD. Then prove
+live token issuance and MCP allowlist acceptance/denial tests under the same
+immediate-ingress-rollback rule; otherwise stop the rollout.
 
 - [ ] **Step 5: Write the fail-closed allowlist Action**
 
@@ -185,12 +189,18 @@ Run `cloudflared tunnel ingress validate` and `cloudflared tunnel ingress rule h
 
 Use `cloudflared tunnel route dns 7d08d601-1280-4b95-b03b-00b4ed9e18b6 youtube.openvm067.space`. Verify DNS resolves to the tunnel route without exposing the origin IP.
 
-- [ ] **Step 6: Reload the existing service and verify all routes**
+
+- [ ] **Step 6: Create only the controlled reachable route and verify all routes**
 
 Restart the existing system-level `cloudflared.service` only after offline
 validation. Prove service state, effective loaded-config checksum, replacement
 container identity/log readiness, new public discovery/401 behavior, ingress
-rule selection, and each pre-existing hostname's expected status.
+rule selection, and each pre-existing hostname's expected status. Permit this
+route only after the Remote MCP has passed `/healthz` and `/readyz` and a local
+unauthenticated `/mcp` request has proved fail-closed 401 behavior. Treat the
+route as short-lived or immediately controlled for the next ChatGPT gate: only
+protected-resource metadata and the 401 challenge are anonymous, and no
+unauthenticated MCP call may succeed.
 
 - [ ] **Step 7: Commit the non-secret snippet**
 
@@ -204,7 +214,8 @@ Commit as `ops: document cloudflare ingress for youtube mcp`.
 **Interfaces:**
 - Produces: evidence of ChatGPT discovery and calls through public Remote MCP
 
-- [ ] **Step 1: Create the ChatGPT connector in the correct workspace**
+
+- [ ] **Step 1: Run the live ChatGPT CIMD/PKCE gate on the controlled endpoint**
 
 Select server-address connection, enter `https://youtube.openvm067.space/mcp`, choose OAuth, and let ChatGPT discover resource/Auth0 metadata. Do not choose OpenAI Tunnel for this connector.
 
@@ -235,7 +246,16 @@ Run a real TwelveLabs analysis only with explicit quota-canary approval.
 
 Confirm Auth0 denies before issuing an access token and MCP receives no tool request.
 
-- [ ] **Step 7: Write the evidence report and commit**
+- [ ] **Step 7: Fail closed immediately on any gate failure**
+
+If any ChatGPT discovery, OAuth, or tool test fails, immediately remove the
+new ingress rule or restore the zstd backup, restart the system-level Docker
+`cloudflared.service`, and prove the public `/mcp` endpoint fails closed. Record
+the failure and rollback evidence; do not leave a prolonged public
+unauthenticated route. Apply the same rule to the separately approved DCR flow
+on this exact endpoint.
+
+- [ ] **Step 8: Write the evidence report and commit**
 
 Include timestamps, HTTP status, tool names, source metadata, service state, and redacted request IDs. Commit as `docs: record chatgpt remote mcp e2e evidence`.
 
