@@ -1,13 +1,18 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
   type ActualSource,
-  type AudioTranscriber,
   type AudioTranscriptResult,
   GroqUnavailableError,
   ProviderUnavailableError,
   SubtitleUnavailableError,
 } from './types.js';
 import { __resetLocalWhisperLockForTests, transcribe } from './pipeline.js';
+
+type Assert<T extends true> = T;
+type RequiredProviderSources = 'deepinfra_whisper' | 'mixed_whisper';
+type ActualSourceIncludesProviderSources = Assert<
+  Exclude<RequiredProviderSources, ActualSource> extends never ? true : false
+>;
 
 describe('transcript source fallback matrix', () => {
   beforeEach(() => {
@@ -220,40 +225,17 @@ describe('transcript source fallback matrix', () => {
     expect(sources).toEqual(['deepinfra_whisper', 'mixed_whisper']);
   });
 
-  it('allows a retryable provider failure to advance to the next transcriber', async () => {
+  it('exposes retryable provider-unavailability details', () => {
     const unavailable = new ProviderUnavailableError('deepinfra', 'temporarily unavailable', true);
-    const fallback = vi.fn<AudioTranscriber>(async (audioFile, language, signal) => ({
-      text: `${audioFile}:${language}:${signal?.aborted ?? false}`,
-      engine: 'faster-whisper',
-      model: 'base',
-      language: language ?? 'en',
-      language_probability: 1,
-      source: 'whisper',
-    }));
-    const providers: AudioTranscriber[] = [
-      async () => {
-        throw unavailable;
-      },
-      fallback,
-    ];
-    const controller = new AbortController();
-    let result;
 
-    for (const provider of providers) {
-      try {
-        result = await provider('/tmp/audio.mp3', 'en', controller.signal);
-        break;
-      } catch (error) {
-        if (!(error instanceof ProviderUnavailableError) || !error.retryable) throw error;
-      }
-    }
-
-    expect(result).toMatchObject({ text: '/tmp/audio.mp3:en:false', source: 'whisper' });
-    expect(fallback).toHaveBeenCalledWith('/tmp/audio.mp3', 'en', controller.signal);
     expect(unavailable).toMatchObject({
+      code: 'provider_unavailable',
       provider: 'deepinfra',
       reason: 'temporarily unavailable',
       retryable: true,
     });
+    expect(unavailable.message).toBe(
+      'deepinfra transcription provider is unavailable: temporarily unavailable'
+    );
   });
 });
