@@ -12,7 +12,7 @@ export async function listenLoopback(
   app: Express,
   config: HttpConfig
 ): Promise<http.Server> {
-  if (config.host !== '127.0.0.1' && config.host !== 'localhost') {
+  if (config.host !== '127.0.0.1') {
     throw new Error('Refusing to bind Remote MCP to a non-loopback host');
   }
   const server = http.createServer(app);

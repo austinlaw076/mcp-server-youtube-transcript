@@ -2,7 +2,6 @@ import {
   createRemoteJWKSet,
   jwtVerify,
   type JWTPayload,
-   
 } from 'jose';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';

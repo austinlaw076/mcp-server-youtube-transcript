@@ -10,5 +10,6 @@ export function parseScopeClaim(value: unknown): string[] {
   if (typeof value === 'string') {
     return value.split(/\s+/).filter(Boolean);
   }
-  return [];
+  if (value === undefined) return [];
+  throw new Error('invalid scope claim');
 }

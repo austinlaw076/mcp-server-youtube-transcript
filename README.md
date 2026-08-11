@@ -82,11 +82,11 @@ To enable the optional `analyze_video` tool, add your TwelveLabs API key:
 
 [mcp-get](https://github.com/michaellatman/mcp-get) A command-line tool for installing and managing Model Context Protocol (MCP) servers.
 
-```shell 
+```shell
 npx @michaellatman/mcp-get@latest install @kimtaeyoon83/mcp-server-youtube-transcript
 ```
 
-## Awesome-mcp-servers 
+## Awesome-mcp-servers
 [awesome-mcp-servers](https://github.com/punkpeye/awesome-mcp-servers) A curated list of awesome Model Context Protocol (MCP) servers.
 
 ## Development

@@ -8,6 +8,7 @@ import { AdChapter, CaptionTrack, getSubtitles } from '../youtube-fetcher.js';
 import { analyzeVideo, AnalyzeOptions, AnalyzeResult, PegasusModel } from '../twelvelabs-analyzer.js';
 import { getVideoInfo, VideoInfo } from '../video/metadata.js';
 import { resolveAnalysisInput } from '../video/input.js';
+import { normalizeYouTubeInput } from '../video/youtube.js';
 import { transcribe } from '../transcription/pipeline.js';
 import {
   SourceMode,
@@ -47,39 +48,7 @@ export class YouTubeTranscriptExtractor {
   constructor(private readonly deps: ToolDependencies = {}) {}
 
   extractYoutubeId(input: string): string {
-    if (!input) {
-      throw new McpError(ErrorCode.InvalidParams, 'YouTube URL or ID is required');
-    }
-
-    try {
-      const url = new URL(input);
-      if (url.hostname === 'youtu.be') {
-        return url.pathname.slice(1);
-      } else if (url.hostname.includes('youtube.com')) {
-        if (url.pathname.startsWith('/shorts/')) {
-          const id = url.pathname.slice(8);
-          if (!id) {
-            throw new McpError(
-              ErrorCode.InvalidParams,
-              `Invalid YouTube Shorts URL: missing video ID`
-            );
-          }
-          return id;
-        }
-        const videoId = url.searchParams.get('v');
-        if (!videoId) {
-          throw new McpError(ErrorCode.InvalidParams, `Invalid YouTube URL: ${input}`);
-        }
-        return videoId;
-      }
-    } catch (error) {
-      if (!/^-?[a-zA-Z0-9_-]{10,11}$/.test(input)) {
-        throw new McpError(ErrorCode.InvalidParams, `Invalid YouTube video ID: ${input}`);
-      }
-      return input;
-    }
-
-    throw new McpError(ErrorCode.InvalidParams, `Could not extract video ID from: ${input}`);
+    return normalizeYouTubeInput(input).videoId;
   }
 
   formatTranscript(transcript: TranscriptLine[], includeTimestamps: boolean): string {
@@ -174,21 +143,13 @@ export class YouTubeTranscriptExtractor {
         lower.includes('subtitles are disabled') ||
         lower.includes('not available')
       ) {
-        throw new SubtitleUnavailableError(message);
+        throw new SubtitleUnavailableError('No subtitles are available for this video');
       }
-      console.error('Failed to fetch transcript:', error);
-      throw new McpError(
-        ErrorCode.InternalError,
-        `Failed to retrieve transcript: ${message}`
-      );
+      console.error('[youtube-transcript] subtitle retrieval failed');
+      throw new McpError(ErrorCode.InternalError, 'Transcript retrieval is temporarily unavailable');
     }
   }
 }
-
-function canonicalWatchUrl(videoId: string): string {
-  return `https://www.youtube.com/watch?v=${videoId}`;
-}
-
 
 export async function handleToolCall(
   name: string,
@@ -231,8 +192,17 @@ export async function handleToolCall(
         release?.();
       }
     }
-    case 'get_video_info':
-      return handleGetVideoInfo(args, extractor, info);
+    case 'get_video_info': {
+      const release = deps.semaphores?.transcript.tryAcquire();
+      if (deps.semaphores && !release) {
+        throw new McpError(ErrorCode.InternalError, 'Transcript concurrency limit reached; retry later');
+      }
+      try {
+        return await handleGetVideoInfo(args, extractor, info);
+      } finally {
+        release?.();
+      }
+    }
     case 'analyze_video': {
       const release = deps.semaphores?.analysis.tryAcquire();
       if (deps.semaphores && !release) {
@@ -287,8 +257,7 @@ async function handleGetTranscript(
   }
 
   try {
-    const videoId = extractor.extractYoutubeId(input);
-    const watchUrl = input.startsWith('http') ? input : canonicalWatchUrl(videoId);
+    const { videoId, watchUrl } = normalizeYouTubeInput(input);
     console.log(
       `Processing transcript for video: ${videoId}, lang: ${lang}, timestamps: ${include_timestamps}, strip_ads: ${strip_ads}, source: ${source}`
     );
@@ -366,15 +335,12 @@ async function handleGetTranscript(
       },
     };
   } catch (error) {
-    console.error('Transcript extraction failed:', error);
+    console.error('[youtube-transcript] processing failed');
     if (error instanceof McpError) throw error;
     if (error instanceof SubtitleUnavailableError) {
-      throw new McpError(ErrorCode.InvalidParams, error.message);
+      throw new McpError(ErrorCode.InvalidParams, 'No subtitles are available for this video');
     }
-    throw new McpError(
-      ErrorCode.InternalError,
-      `Failed to process transcript: ${(error as Error).message}`
-    );
+    throw new McpError(ErrorCode.InternalError, 'Transcript processing is temporarily unavailable');
   }
 }
 
@@ -388,8 +354,7 @@ async function handleGetVideoInfo(
     throw new McpError(ErrorCode.InvalidParams, 'URL parameter is required and must be a string');
   }
   try {
-    const videoId = extractor.extractYoutubeId(input);
-    const watchUrl = input.startsWith('http') ? input : canonicalWatchUrl(videoId);
+    const { watchUrl } = normalizeYouTubeInput(input);
     const videoInfo = await info(watchUrl);
     const text = JSON.stringify(videoInfo, null, 2);
     return {
@@ -402,10 +367,8 @@ async function handleGetVideoInfo(
     };
   } catch (error) {
     if (error instanceof McpError) throw error;
-    throw new McpError(
-      ErrorCode.InternalError,
-      `Failed to extract video info: ${(error as Error).message}`
-    );
+    console.error('[youtube-transcript] video metadata retrieval failed');
+    throw new McpError(ErrorCode.InternalError, 'Video information is temporarily unavailable');
   }
 }
 
@@ -438,22 +401,37 @@ async function handleAnalyzeVideo(
       `Invalid model '${model}'. Must be 'pegasus1.2' or 'pegasus1.5'.`
     );
   }
+  if (
+    typeof max_tokens !== 'number' ||
+    !Number.isFinite(max_tokens) ||
+    !Number.isInteger(max_tokens) ||
+    max_tokens < 2 ||
+    max_tokens > 4096
+  ) {
+    throw new McpError(ErrorCode.InvalidParams, 'max_tokens must be a finite integer from 2 to 4096');
+  }
 
-  const resolved = await resolveInput(input);
+  let resolved: Awaited<ReturnType<typeof resolveAnalysisInput>>;
   try {
-    console.log(`Analyzing video with TwelveLabs ${model}: ${input} (${resolved.kind})`);
+    resolved = await resolveInput(input);
+  } catch (error) {
+    console.error('[youtube-transcript] video input resolution failed');
+    if (error instanceof McpError) throw error;
+    throw new McpError(ErrorCode.InternalError, 'Video analysis is temporarily unavailable');
+  }
+
+  try {
+    console.log(`[youtube-transcript] video analysis started (${resolved.kind})`);
     const analyzeUrl =
       resolved.kind === 'direct' ? resolved.value : `file://${resolved.value}`;
     const result = await analyze({
       url: analyzeUrl,
       prompt,
       model: model as PegasusModel,
-      maxTokens: typeof max_tokens === 'number' ? max_tokens : undefined,
+      maxTokens: max_tokens,
       localFilePath: resolved.kind === 'upload' ? resolved.value : undefined,
     });
-    console.log(
-      `Analysis complete (${result.text.length} chars, finish: ${result.finishReason ?? 'n/a'})`
-    );
+    console.log('[youtube-transcript] video analysis complete');
     const retention =
       'TwelveLabs may retain uploaded assets according to your TwelveLabs account policy.';
     return {
@@ -478,13 +456,13 @@ async function handleAnalyzeVideo(
       },
     };
   } catch (error) {
-    console.error('Video analysis failed:', error);
-    if (error instanceof McpError) throw error;
-    throw new McpError(
-      ErrorCode.InternalError,
-      `Failed to analyze video: ${(error as Error).message}`
-    );
+    console.error('[youtube-transcript] video analysis failed');
+    throw new McpError(ErrorCode.InternalError, 'Video analysis is temporarily unavailable');
   } finally {
-    await resolved.cleanup();
+    try {
+      await resolved.cleanup();
+    } catch {
+      console.error('[youtube-transcript] video analysis cleanup failed');
+    }
   }
 }

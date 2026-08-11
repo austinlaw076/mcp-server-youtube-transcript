@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { normalizeYouTubeInput } from './youtube.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_ANALYSIS_DURATION_SECONDS = 2 * 60 * 60;
@@ -36,10 +37,10 @@ export async function resolveAnalysisInput(url: string): Promise<AnalysisInput> 
     };
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-  const isYouTube =
-    host === 'youtu.be' || host === 'youtube.com' || host === 'm.youtube.com' || host.endsWith('.youtube.com');
-  if (!isYouTube) {
+  let watchUrl: string;
+  try {
+    watchUrl = normalizeYouTubeInput(url).watchUrl;
+  } catch {
     throw new McpError(
       ErrorCode.InvalidParams,
       'analyze_video accepts direct media URLs (.mp4/.mov/.webm) or YouTube URLs only'
@@ -53,7 +54,7 @@ export async function resolveAnalysisInput(url: string): Promise<AnalysisInput> 
   try {
     const { stdout: metadata } = await execFileAsync(
       'yt-dlp',
-      ['--ignore-config', '--no-playlist', '--dump-single-json', url],
+      ['--ignore-config', '--no-playlist', '--dump-single-json', watchUrl],
       { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }
     );
     const duration = JSON.parse(metadata).duration;
@@ -75,7 +76,7 @@ export async function resolveAnalysisInput(url: string): Promise<AnalysisInput> 
         '200M',
         '--output',
         path.join(workdir, 'video.%(ext)s'),
-        url,
+        watchUrl,
       ],
       { timeout: ANALYSIS_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
     );

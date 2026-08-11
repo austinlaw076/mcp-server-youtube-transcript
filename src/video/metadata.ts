@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { normalizeYouTubeInput } from './youtube.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,15 +20,9 @@ export type VideoInfo = {
 };
 
 export function assertYouTubeUrl(url: string): void {
-  let parsed: URL;
   try {
-    parsed = new URL(url);
+    normalizeYouTubeInput(url);
   } catch {
-    throw new McpError(ErrorCode.InvalidParams, 'Invalid YouTube URL provided');
-  }
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-  const okHost = host === 'youtu.be' || host === 'youtube.com' || host === 'm.youtube.com';
-  if (!okHost) {
     throw new McpError(ErrorCode.InvalidParams, 'Invalid YouTube URL provided');
   }
 }
@@ -49,11 +44,11 @@ export function mapYtDlpJson(raw: Record<string, unknown>): VideoInfo {
 }
 
 export async function getVideoInfo(url: string): Promise<VideoInfo> {
-  assertYouTubeUrl(url);
+  const { watchUrl } = normalizeYouTubeInput(url);
   try {
     const { stdout } = await execFileAsync(
       'yt-dlp',
-      ['--ignore-config', '--no-playlist', '--dump-single-json', url],
+      ['--ignore-config', '--no-playlist', '--dump-single-json', watchUrl],
       { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }
     );
     return mapYtDlpJson(JSON.parse(stdout) as Record<string, unknown>);
@@ -61,7 +56,7 @@ export async function getVideoInfo(url: string): Promise<VideoInfo> {
     if (error instanceof McpError) throw error;
     throw new McpError(
       ErrorCode.InternalError,
-      `Failed to extract video info: ${error instanceof Error ? error.message : String(error)}`
+      'Video information is temporarily unavailable'
     );
   }
 }

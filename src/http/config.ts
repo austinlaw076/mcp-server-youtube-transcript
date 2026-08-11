@@ -26,10 +26,7 @@ function normalizeIssuer(issuer: string): string {
 }
 
 export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig {
-  const production =
-    (env.NODE_ENV ?? 'production') !== 'test' && env.REMOTE_MCP_ALLOW_NONPROD !== '1'
-      ? true
-      : env.NODE_ENV === 'production';
+  const allowTestNonprod = env.NODE_ENV === 'test' && env.REMOTE_MCP_ALLOW_NONPROD === '1';
 
   const parsed = schema.safeParse({
     host: env.REMOTE_MCP_HOST ?? '127.0.0.1',
@@ -42,7 +39,7 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     transcriptConcurrency: env.REMOTE_MCP_TRANSCRIPT_CONCURRENCY ?? 1,
     analysisConcurrency: env.REMOTE_MCP_ANALYSIS_CONCURRENCY ?? 1,
     rateLimitPerMinute: env.REMOTE_MCP_RATE_LIMIT_PER_MINUTE ?? 30,
-    production: env.NODE_ENV === 'production' || env.REMOTE_MCP_PRODUCTION === '1',
+    production: !allowTestNonprod,
   });
 
   if (!parsed.success) {
@@ -54,11 +51,11 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     auth0Issuer: normalizeIssuer(parsed.data.auth0Issuer),
   };
 
-  if (config.host !== '127.0.0.1' && config.host !== 'localhost') {
+  if (config.host !== '127.0.0.1') {
     throw new Error('Remote MCP must bind only to loopback (127.0.0.1)');
   }
 
-  if (config.production && config.publicOrigin !== DEFAULT_PUBLIC_ORIGIN) {
+  if (!allowTestNonprod && config.publicOrigin !== DEFAULT_PUBLIC_ORIGIN) {
     throw new Error(`publicOrigin must be ${DEFAULT_PUBLIC_ORIGIN} in production`);
   }
 
@@ -66,6 +63,5 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     throw new Error('publicOrigin must be an https URL');
   }
 
-  void production;
   return config;
 }

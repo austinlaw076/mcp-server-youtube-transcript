@@ -17,7 +17,7 @@ export type HttpAppDeps = {
   config: HttpConfig;
   verifier: OAuthTokenVerifier;
   toolDeps?: ToolDependencies;
-  ready?: () => boolean;
+  ready?: () => boolean | Promise<boolean>;
 };
 
 function validateHostOrigin(req: Request, config: HttpConfig): string | null {
@@ -25,19 +25,15 @@ function validateHostOrigin(req: Request, config: HttpConfig): string | null {
   const allowedHosts = new Set([
     '127.0.0.1',
     `127.0.0.1:${config.port}`,
-    'localhost',
-    `localhost:${config.port}`,
     new URL(config.publicOrigin).host,
   ]);
-  if (host && !allowedHosts.has(host) && !host.startsWith('127.0.0.1') && !host.startsWith('localhost')) {
+  if (host && !allowedHosts.has(host) && !/^127\.0\.0\.1(?::\d{1,5})?$/.test(host)) {
     return 'invalid host';
   }
   const origin = req.headers.origin;
   if (
     origin &&
-    origin !== config.publicOrigin &&
-    origin !== `http://127.0.0.1:${config.port}` &&
-    origin !== `http://localhost:${config.port}`
+    origin !== config.publicOrigin
   ) {
     return 'invalid origin';
   }
@@ -57,8 +53,8 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true });
   });
-  app.get('/readyz', (_req, res) => {
-    if (!isReady()) {
+  app.get('/readyz', async (_req, res) => {
+    if (!(await isReady())) {
       res.status(503).json({ ok: false });
       return;
     }
@@ -135,7 +131,12 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('[remote-mcp]', err instanceof Error ? err.message : 'error');
+    const status = typeof err === 'object' && err !== null && 'status' in err ? (err as { status?: unknown }).status : undefined;
+    if (status === 413) {
+      res.status(413).json({ error: 'request_too_large' });
+      return;
+    }
+    console.error('[remote-mcp] request rejected');
     if (!res.headersSent) {
       res.setHeader('WWW-Authenticate', unauthorizedWwwAuthenticate(config, 'invalid_token'));
       res.status(401).json({ error: 'unauthorized' });

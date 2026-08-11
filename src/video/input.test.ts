@@ -14,4 +14,10 @@ describe('analysis input resolver', () => {
       /direct media URLs|YouTube/
     );
   });
+
+  it('rejects YouTube hostname impostors before yt-dlp is invoked', async () => {
+    await expect(resolveAnalysisInput('https://youtube.com.attacker.example/watch?v=jNQXAC9IVRw')).rejects.toThrow(
+      /direct media URLs|YouTube/
+    );
+  });
 });

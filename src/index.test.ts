@@ -24,8 +24,8 @@ describe('upstream transcript contract', () => {
   });
 
   it('rejects malformed input before any network retrieval', () => {
-    expect(() => extractor.extractYoutubeId('not a video')).toThrow('Invalid YouTube video ID');
-    expect(() => extractor.extractYoutubeId('https://youtube.com/watch')).toThrow('Invalid YouTube video ID');
+    expect(() => extractor.extractYoutubeId('not a video')).toThrow('Invalid YouTube URL or video ID');
+    expect(() => extractor.extractYoutubeId('https://youtube.com/watch')).toThrow('Invalid YouTube URL or video ID');
     expect(mockedGetSubtitles).not.toHaveBeenCalled();
   });
 

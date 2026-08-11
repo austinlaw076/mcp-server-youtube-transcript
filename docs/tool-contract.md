@@ -45,7 +45,7 @@ Bounded `yt-dlp --dump-single-json` metadata for a YouTube URL.
 - Local Whisper: `WHISPER_PYTHON`, `WHISPER_MODEL`, `scripts/transcribe.py`
 - yt-dlp on PATH
 
-## Planned OAuth scopes
+## Enforced OAuth scopes (HTTP service)
 
 - `transcript:read` → get_transcript, get_video_info
 - `video:analyze` → analyze_video
