@@ -16,7 +16,7 @@ import type { ToolDependencies } from './tools/handlers.js';
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-type RuntimeJobStore = Pick<JobStore, 'initialize' | 'close' | 'create' | 'get' | 'transition' | 'cancel'>;
+type RuntimeJobStore = Pick<JobStore, 'initialize' | 'close' | 'create' | 'get' | 'listQueued' | 'transition' | 'cancel'>;
 type RuntimeWorker = Pick<TranscriptionWorker, 'enqueue' | 'cancel'>;
 
 type TranscriptionRuntime = {
@@ -77,6 +77,7 @@ export async function initializeTranscriptionRuntime(
       }, { onProgress: reportProgress }, signal);
     },
   });
+  for (const job of await store.listQueued()) worker.enqueue(job.id);
 
   const cleanupExpired = deps.cleanupExpired ?? cleanupExpiredTranscriptionJobs;
   const schedule = deps.setInterval ?? setInterval;

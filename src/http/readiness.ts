@@ -37,7 +37,7 @@ export async function checkRuntimePrerequisites(
     createServer();
     await checkAccess(transcriberPath);
     await checkAccess(config.stateDir, constants.R_OK | constants.W_OK);
-    await run('yt-dlp', ['--version'], { timeout: 5_000 });
+    await run('yt-dlp', ['--version'], { timeout: 15_000 });
     await run('ffmpeg', ['-version'], { timeout: 5_000 });
     await run(config.whisperPython, ['-c', 'import faster_whisper'], { timeout: 5_000 });
     return true;

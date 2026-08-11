@@ -3,6 +3,7 @@ import Groq from 'groq-sdk';
 import {
   AudioTranscriptResult,
   GroqUnavailableError,
+  type TimestampedSegment,
 } from './types.js';
 
 const DEFAULT_MODEL = process.env.GROQ_WHISPER_MODEL ?? 'whisper-large-v3-turbo';
@@ -14,6 +15,21 @@ export type GroqTranscribeDeps = {
   model?: string;
   timeoutMs?: number;
 };
+
+function parseSegments(value: unknown): TimestampedSegment[] {
+  if (!Array.isArray(value)) return [];
+  const segments = value.map((segment) => {
+    if (typeof segment !== 'object' || segment === null) return undefined;
+    const { start, end, text } = segment as Record<string, unknown>;
+    if (
+      typeof start !== 'number' || !Number.isFinite(start) ||
+      typeof end !== 'number' || !Number.isFinite(end) || end <= start ||
+      typeof text !== 'string' || !text.trim()
+    ) return undefined;
+    return { start, end, text };
+  });
+  return segments.every((segment) => segment !== undefined) ? segments : [];
+}
 
 function classifyGroqError(error: unknown): never {
   const message = error instanceof Error ? error.message : String(error);
@@ -104,9 +120,11 @@ export async function transcribeWithGroq(
     const transcription = await client.audio.transcriptions.create({
       file: createReadStream(audioFile),
       model,
+      response_format: 'verbose_json',
+      timestamp_granularities: ['segment'],
       ...(language ? { language } : {}),
-    });
-    if (!transcription.text) {
+    }) as { text?: unknown; segments?: unknown };
+    if (typeof transcription.text !== 'string' || !transcription.text.trim()) {
       throw Object.assign(new Error('Groq returned an empty transcript'), {
         code: 'groq_parse',
       });
@@ -118,6 +136,7 @@ export async function transcribeWithGroq(
       model,
       engine: 'groq-whisper',
       source: 'groq_whisper',
+      segments: parseSegments(transcription.segments),
     };
   } catch (error) {
     if (error instanceof GroqUnavailableError) throw error;

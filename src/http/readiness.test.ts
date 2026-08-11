@@ -19,6 +19,19 @@ describe('runtime readiness', () => {
     expect(run).toHaveBeenCalledWith('python3', ['-c', 'import faster_whisper'], expect.any(Object));
   });
 
+  it('allows a bounded cold-start window for yt-dlp only', async () => {
+    const run = vi.fn(async () => ({ stdout: '', stderr: '' }));
+
+    expect(await checkRuntimePrerequisites(config, {
+      access: async () => undefined,
+      execFile: run,
+    })).toBe(true);
+
+    expect(run).toHaveBeenCalledWith('yt-dlp', ['--version'], { timeout: 15_000 });
+    expect(run).toHaveBeenCalledWith('ffmpeg', ['-version'], { timeout: 5_000 });
+    expect(run).toHaveBeenCalledWith('python3', ['-c', 'import faster_whisper'], { timeout: 5_000 });
+  });
+
   it('returns false when a required runtime dependency is unavailable', async () => {
     expect(await checkRuntimePrerequisites(config, {
       access: async () => undefined,

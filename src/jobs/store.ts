@@ -145,6 +145,13 @@ export class JobStore {
     return this.toJob(row);
   }
 
+  async listQueued(): Promise<Job[]> {
+    const rows = this.database()
+      .prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC")
+      .all() as JobRow[];
+    return rows.map((row) => this.toJob(row));
+  }
+
   async transition(
     id: string,
     status: JobStatus,

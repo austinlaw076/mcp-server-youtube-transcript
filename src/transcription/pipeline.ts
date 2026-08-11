@@ -359,6 +359,12 @@ export async function transcribeAudioChain(
     const allChunksHaveSegments = completed.every(
       (completion) => completion.result.segments && completion.result.segments.length > 0,
     );
+    if (completed.length > 1 && !allChunksHaveSegments) {
+      throw new ProviderTerminalError(
+        'pipeline',
+        'provider response missing timestamps for chunked transcription',
+      );
+    }
     const segments = allChunksHaveSegments
       ? mergeChunkSegments(completed.map((completion) => ({
           startSeconds: completion.startSeconds,

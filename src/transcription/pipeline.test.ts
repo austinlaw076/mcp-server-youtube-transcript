@@ -331,6 +331,23 @@ describe('production chunked audio provider chain', () => {
     });
   });
 
+  it('rejects multi-chunk Groq text without provider timestamps instead of retaining overlap', async () => {
+    const deps = chainDeps({
+      groq: vi.fn(async () => ({
+        text: 'Groq production response without segments',
+        source: 'groq_whisper' as const,
+        engine: 'groq-whisper',
+        model: 'whisper-large-v3-turbo',
+        language: 'en',
+        language_probability: null,
+      })),
+    });
+
+    await expect(
+      transcribeAudioChain(base, deps, new AbortController().signal),
+    ).rejects.toMatchObject({ name: 'ProviderTerminalError', provider: 'pipeline' });
+  });
+
   it.each([
     Object.assign(new Error('rate limited'), { status: 429 }),
     Object.assign(new Error('upstream failed'), { status: 503 }),
