@@ -143,12 +143,16 @@ export async function transcribeWithDeepInfra(
     });
     if (!response.ok) classifyHttpFailure(response.status);
 
-    let payload: { text?: unknown; language?: unknown; segments?: unknown };
+    let rawPayload: unknown;
     try {
-      payload = (await response.json()) as typeof payload;
+      rawPayload = await response.json();
     } catch {
       throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
     }
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+      throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
+    }
+    const payload = rawPayload as { text?: unknown; language?: unknown; segments?: unknown };
     if (typeof payload.text !== 'string' || !payload.text.trim()) {
       throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
     }

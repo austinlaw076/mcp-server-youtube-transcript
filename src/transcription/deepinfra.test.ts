@@ -149,6 +149,24 @@ describe('DeepInfra transcription adapter', () => {
     } satisfies Partial<ProviderTerminalError>);
   });
 
+  it('classifies a successful null JSON payload as a sanitized terminal provider failure', async () => {
+    const response = { ok: true, json: async () => null } as Response;
+
+    await expect(
+      transcribeWithDeepInfra('/private/jobs/123/audio.mp3', undefined, undefined, {
+        env: { DEEPINFRA_API_KEY: 'test-api-key' },
+        fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(response),
+        openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
+      })
+    ).rejects.toMatchObject({
+      name: 'ProviderTerminalError',
+      code: 'provider_terminal',
+      provider: 'deepinfra',
+      reason: 'invalid transcription response',
+      retryable: false,
+    } satisfies Partial<ProviderTerminalError>);
+  });
+
   it.each([
     { start: -1, end: 1, text: 'negative start' },
     { start: 2, end: 1, text: 'backwards range' },
