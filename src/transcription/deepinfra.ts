@@ -84,6 +84,14 @@ function classifyHttpFailure(status: number): never {
   throw new ProviderTerminalError('deepinfra', 'request was rejected');
 }
 
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+}
+
+function abortedRequest(): DOMException {
+  return new DOMException('The operation was aborted', 'AbortError');
+}
+
 function parseSegments(value: unknown): TimestampedSegment[] {
   if (!Array.isArray(value)) {
     throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
@@ -146,8 +154,16 @@ export async function transcribeWithDeepInfra(
     let rawPayload: unknown;
     try {
       rawPayload = await response.json();
-    } catch {
-      throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
+    } catch (error) {
+      if (signal?.aborted) throw abortedRequest();
+      if (requestSignal.aborted) {
+        throw new ProviderUnavailableError('deepinfra', 'request timed out');
+      }
+      if (isAbortError(error)) throw abortedRequest();
+      if (error instanceof SyntaxError) {
+        throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
+      }
+      throw new ProviderUnavailableError('deepinfra', 'network unavailable');
     }
     if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
       throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
@@ -168,8 +184,9 @@ export async function transcribeWithDeepInfra(
     };
   } catch (error) {
     if (error instanceof ProviderUnavailableError || error instanceof ProviderTerminalError) throw error;
+    if (isAbortError(error)) throw abortedRequest();
     if (signal?.aborted) {
-      throw new DOMException('The operation was aborted', 'AbortError');
+      throw abortedRequest();
     }
     if (requestSignal.aborted) {
       throw new ProviderUnavailableError('deepinfra', 'request timed out');

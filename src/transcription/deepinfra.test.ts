@@ -133,11 +133,18 @@ describe('DeepInfra transcription adapter', () => {
     } satisfies Partial<ProviderTerminalError>);
   });
 
-  it('classifies invalid successful JSON as a sanitized terminal provider failure', async () => {
+  it('classifies a SyntaxError while reading successful JSON as a sanitized terminal provider failure', async () => {
+    const response = {
+      ok: true,
+      json: async () => {
+        throw new SyntaxError('invalid JSON');
+      },
+    } as unknown as Response;
+
     await expect(
       transcribeWithDeepInfra('/private/jobs/123/audio.mp3', undefined, undefined, {
         env: { DEEPINFRA_API_KEY: 'test-api-key' },
-        fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response('{not-json', { status: 200 })),
+        fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(response),
         openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
       })
     ).rejects.toMatchObject({
@@ -147,6 +154,54 @@ describe('DeepInfra transcription adapter', () => {
       reason: 'invalid transcription response',
       retryable: false,
     } satisfies Partial<ProviderTerminalError>);
+  });
+
+  it('classifies a response-body network failure as a sanitized retryable provider failure', async () => {
+    const response = {
+      ok: true,
+      json: async () => {
+        throw new TypeError('socket reset');
+      },
+    } as unknown as Response;
+
+    await expect(
+      transcribeWithDeepInfra('/private/jobs/123/audio.mp3', undefined, undefined, {
+        env: { DEEPINFRA_API_KEY: 'test-api-key' },
+        fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(response),
+        openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
+      })
+    ).rejects.toMatchObject({
+      name: 'ProviderUnavailableError',
+      code: 'provider_unavailable',
+      provider: 'deepinfra',
+      reason: 'network unavailable',
+      retryable: true,
+    } satisfies Partial<ProviderUnavailableError>);
+  });
+
+  it('propagates an AbortError while reading the response body', async () => {
+    const controller = new AbortController();
+    const json = vi.fn(
+      () =>
+        new Promise((_resolve, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted', 'AbortError')),
+            { once: true }
+          );
+        })
+    );
+    const response = { ok: true, json } as unknown as Response;
+    const transcription = transcribeWithDeepInfra('/tmp/audio.mp3', undefined, controller.signal, {
+      env: { DEEPINFRA_API_KEY: 'test-api-key' },
+      fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(response),
+      openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
+    });
+
+    await vi.waitFor(() => expect(json).toHaveBeenCalledOnce());
+    controller.abort();
+
+    await expect(transcription).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('classifies a successful null JSON payload as a sanitized terminal provider failure', async () => {
