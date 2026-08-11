@@ -18,6 +18,7 @@ export type HttpAppDeps = {
   verifier: OAuthTokenVerifier;
   toolDeps?: ToolDependencies;
   ready?: () => boolean | Promise<boolean>;
+  serverFactory?: typeof createTranscriptServer;
 };
 
 function validateHostOrigin(req: Request, config: HttpConfig): string | null {
@@ -46,6 +47,7 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
   const limiter = new SlidingWindowRateLimiter(config.rateLimitPerMinute, 60_000);
   const semaphores = createRuntimeSemaphores(config.transcriptConcurrency, config.analysisConcurrency);
   const isReady = deps.ready ?? (() => true);
+  const serverFactory = deps.serverFactory ?? createTranscriptServer;
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: config.requestBytes }));
@@ -106,7 +108,7 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
-    const server = createTranscriptServer({
+    const server = serverFactory({
       ...deps.toolDeps,
       getAuth: () => auth,
       semaphores,
@@ -120,15 +122,12 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
     }
   };
 
-  app.post('/mcp', (req, res) => {
-    void handleMcp(req, res);
-  });
-  app.get('/mcp', (req, res) => {
-    void handleMcp(req, res);
-  });
-  app.delete('/mcp', (req, res) => {
-    void handleMcp(req, res);
-  });
+  const handleMcpRoute = (req: Request, res: Response, next: NextFunction) => {
+    void handleMcp(req, res).catch(next);
+  };
+  app.post('/mcp', handleMcpRoute);
+  app.get('/mcp', handleMcpRoute);
+  app.delete('/mcp', handleMcpRoute);
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const status = typeof err === 'object' && err !== null && 'status' in err ? (err as { status?: unknown }).status : undefined;

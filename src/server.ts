@@ -27,8 +27,8 @@ export function createTranscriptServer(deps: ToolDependencies = {}): Server {
     }
   );
 
-  server.onerror = (error) => {
-    console.error('[MCP Error]', error);
+  server.onerror = () => {
+    console.error('[MCP Error] request failed');
   };
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

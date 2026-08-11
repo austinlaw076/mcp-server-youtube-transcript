@@ -116,4 +116,32 @@ describe('http mcp auth surface', () => {
     expect(denied.status).toBe(200);
     expect(denied.text).toContain('Missing required scope: video:analyze');
   });
+
+  it('passes async MCP handler failures to the redacting Express middleware', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('RS256');
+    const config = loadHttpConfig({
+      AUTH0_ISSUER: 'https://example.auth0.com/', NODE_ENV: 'test', REMOTE_MCP_ALLOW_NONPROD: '1',
+      REMOTE_MCP_PORT: '18744',
+    });
+    const app = createHttpMcpApp({
+      config,
+      verifier: createAuth0Verifier({ config, localKey: publicKey }),
+      serverFactory: (() => ({
+        connect: async () => { throw new Error('/tmp/provider-internal'); },
+        close: async () => undefined,
+      })) as unknown as typeof import('../server.js').createTranscriptServer,
+    });
+    const bearer = await token(privateKey, 'transcript:read');
+    const response = await request(app)
+      .post('/mcp')
+      .set('Authorization', `Bearer ${bearer}`)
+      .set('Accept', 'application/json, text/event-stream')
+      .send({
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0.0.1' } },
+      });
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ error: 'unauthorized' });
+    expect(response.text).not.toContain('/tmp/provider-internal');
+  });
 });

@@ -13,7 +13,7 @@ describe('runtime readiness', () => {
     const run = vi.fn(async () => ({ stdout: '', stderr: '' }));
     expect(await checkRuntimePrerequisites(config, { access: async () => undefined, execFile: run })).toBe(true);
     expect(run).toHaveBeenCalledWith('yt-dlp', ['--version'], expect.any(Object));
-    expect(run).toHaveBeenCalledWith('python3', ['--version'], expect.any(Object));
+    expect(run).toHaveBeenCalledWith('python3', ['-c', 'import faster_whisper'], expect.any(Object));
   });
 
   it('returns false when a required runtime dependency is unavailable', async () => {
@@ -21,5 +21,26 @@ describe('runtime readiness', () => {
       access: async () => undefined,
       execFile: async () => { throw new Error('not found'); },
     })).toBe(false);
+  });
+
+  it('uses configured Python and fails readiness when faster-whisper cannot import', async () => {
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      if (args[0] === '-c') throw new Error('ModuleNotFoundError');
+      return { stdout: '', stderr: '' };
+    });
+    expect(await checkRuntimePrerequisites({ ...config, whisperPython: '/opt/whisper/bin/python' }, {
+      access: async () => undefined, execFile: run,
+    })).toBe(false);
+    expect(run).toHaveBeenCalledWith('/opt/whisper/bin/python', ['-c', 'import faster_whisper'], expect.any(Object));
+  });
+
+  it('fails when local MCP server construction fails without connecting a transport', async () => {
+    const createServer = vi.fn(() => { throw new Error('initialization failure'); });
+    expect(await checkRuntimePrerequisites(config, {
+      access: async () => undefined,
+      execFile: async () => ({ stdout: '', stderr: '' }),
+      createServer: createServer as typeof import('../server.js').createTranscriptServer,
+    })).toBe(false);
+    expect(createServer).toHaveBeenCalledOnce();
   });
 });

@@ -16,6 +16,7 @@ const schema = z.object({
   transcriptConcurrency: positiveInt.default(1),
   analysisConcurrency: positiveInt.default(1),
   rateLimitPerMinute: positiveInt.default(30),
+  whisperPython: z.string().min(1).default('python3'),
   production: z.boolean().default(true),
 });
 
@@ -39,6 +40,7 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     transcriptConcurrency: env.REMOTE_MCP_TRANSCRIPT_CONCURRENCY ?? 1,
     analysisConcurrency: env.REMOTE_MCP_ANALYSIS_CONCURRENCY ?? 1,
     rateLimitPerMinute: env.REMOTE_MCP_RATE_LIMIT_PER_MINUTE ?? 30,
+    whisperPython: env.WHISPER_PYTHON ?? 'python3',
     production: !allowTestNonprod,
   });
 

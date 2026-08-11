@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -44,6 +44,14 @@ describe('createTranscriptServer factory', () => {
     const tools = await invokeList(server);
     expect(tools).toHaveLength(3);
     await server.close().catch(() => undefined);
+  });
+
+  it('logs a fixed message without serializing MCP errors', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const server = createTranscriptServer();
+    server.onerror?.(new Error('/tmp/provider-secret'));
+    expect(error).toHaveBeenCalledWith('[MCP Error] request failed');
+    error.mockRestore();
   });
 });
 

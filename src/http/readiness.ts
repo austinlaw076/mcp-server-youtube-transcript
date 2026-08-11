@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { HttpConfig } from './config.js';
+import { createTranscriptServer } from '../server.js';
 
 const execFileAsync = promisify(execFile);
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -12,6 +13,7 @@ const transcriberPath = path.join(projectRoot, 'scripts', 'transcribe.py');
 export type ReadinessDeps = {
   access?: typeof access;
   execFile?: (file: string, args: string[], options: { timeout: number }) => Promise<unknown>;
+  createServer?: typeof createTranscriptServer;
 };
 
 /** Checks dependencies that are required for every advertised local processing path. */
@@ -30,10 +32,12 @@ export async function checkRuntimePrerequisites(
 
   const checkAccess = deps.access ?? access;
   const run = deps.execFile ?? ((file, args, options) => execFileAsync(file, args, options));
+  const createServer = deps.createServer ?? createTranscriptServer;
   try {
+    createServer();
     await checkAccess(transcriberPath);
     await run('yt-dlp', ['--version'], { timeout: 5_000 });
-    await run(process.env.WHISPER_PYTHON ?? 'python3', ['--version'], { timeout: 5_000 });
+    await run(config.whisperPython, ['-c', 'import faster_whisper'], { timeout: 5_000 });
     return true;
   } catch {
     console.error('[remote-mcp] readiness check failed: required local runtime unavailable');
