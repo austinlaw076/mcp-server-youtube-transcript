@@ -42,6 +42,14 @@ export type ChunkSegments = AudioChunkRange & {
   segments: TimestampedSegment[];
 };
 
+function attachCleanupError(error: Error, cleanupError: unknown): void {
+  try {
+    Object.defineProperty(error, 'cleanupError', { value: cleanupError });
+  } catch {
+    // Error metadata is best-effort; cancellation remains the primary failure.
+  }
+}
+
 export function planAudioChunks(durationSeconds: number): AudioChunkRange[] {
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     throw new Error('Audio duration must be a positive finite number');
@@ -120,6 +128,15 @@ export async function splitAudio(
     try {
       await cleanup();
     } catch (cleanupError) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        attachCleanupError(error, cleanupError);
+        throw error;
+      }
+      if (signal.aborted) {
+        const abortError = new DOMException('The operation was aborted', 'AbortError');
+        attachCleanupError(abortError, cleanupError);
+        throw abortError;
+      }
       throw new AggregateError(
         [error, cleanupError],
         'Audio chunk splitting failed and cleanup did not complete'
@@ -131,7 +148,7 @@ export async function splitAudio(
 
 export function mergeChunkSegments(chunks: ChunkSegments[]): TimestampedSegment[] {
   const merged: TimestampedSegment[] = [];
-  let emittedTimelineEnd = -Infinity;
+  const emittedIntervals: Array<Pick<TimestampedSegment, 'start' | 'end'>> = [];
 
   for (const chunk of chunks) {
     for (const segment of chunk.segments) {
@@ -140,13 +157,14 @@ export function mergeChunkSegments(chunks: ChunkSegments[]): TimestampedSegment[
         end: chunk.startSeconds + segment.end,
         text: segment.text,
       };
-      if (absolute.end > emittedTimelineEnd) {
-        const clipped = { ...absolute, start: Math.max(absolute.start, emittedTimelineEnd) };
-        merged.push(clipped);
-        emittedTimelineEnd = clipped.end;
+      const overlapsEmittedInterval = emittedIntervals.some(
+        (interval) => absolute.start < interval.end && interval.start < absolute.end
+      );
+      if (!overlapsEmittedInterval) {
+        merged.push(absolute);
+        emittedIntervals.push(absolute);
       }
     }
-    emittedTimelineEnd = Math.max(emittedTimelineEnd, chunk.endSeconds);
   }
   return merged;
 }

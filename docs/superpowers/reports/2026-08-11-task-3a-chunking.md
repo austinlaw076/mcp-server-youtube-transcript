@@ -45,3 +45,21 @@ overlap clipping. The GREEN suite now has 17 passing tests.
   seconds creates one chunk, while 1,201 starts the overlap chunk at 1,197.
 - Remediation verification: focused 17 tests passed; full non-watch suite 16
   files/83 tests passed; `tsc --noEmit` passed.
+
+## Re-review remediation
+
+New tests were added before this change. The focused suite was RED because the
+previous merger advanced coverage to the full chunk boundary and clipped text
+without a text-aware transformation; it also replaced cancellation with an
+aggregate failure when cleanup failed.
+
+- Merge coverage now consists only of actual emitted timestamp intervals.
+  Fragmented earlier output leaves timestamp gaps available to later segments;
+  a segment that overlaps any emitted interval is discarded intact rather than
+  clipped, so its text is never mismatched to fabricated timestamps.
+- When an aborted split also cannot clean up, the outward failure remains the
+  `AbortError`. The cleanup failure is retained as best-effort `cleanupError`
+  metadata; non-cancellation split and cleanup failures still use
+  `AggregateError`.
+- Re-review verification: focused non-watch suite passed; full non-watch suite
+  16 files/90 tests passed; `tsc --noEmit` passed.

@@ -133,6 +133,28 @@ describe('audio chunk splitting', () => {
         error instanceof AggregateError && error.errors.includes(splitError) && error.errors.includes(cleanupError)
     );
   });
+
+  it('keeps AbortError primary when cancellation and cleanup both fail', async () => {
+    const controller = new AbortController();
+    const cleanupError = new Error('cleanup failed');
+
+    await expect(
+      splitAudio('/tmp/audio.mp3', 1, controller.signal, {
+        createTempDir: async () => '/tmp/chunks-abort-cleanup-failure',
+        createChunk: async () => {
+          controller.abort();
+        },
+        cleanupDir: async () => {
+          throw cleanupError;
+        },
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof Error &&
+        error.name === 'AbortError' &&
+        (error as Error & { cleanupError?: unknown }).cleanupError === cleanupError
+    );
+  });
 });
 
 describe('chunk timeline merging', () => {
@@ -159,7 +181,7 @@ describe('chunk timeline merging', () => {
     ]);
   });
 
-  it('clips a segment that crosses the overlap end rather than comparing its text', () => {
+  it('keeps a segment unchanged when no emitted segment covers its overlap time', () => {
     expect(
       mergeChunkSegments([
         {
@@ -173,10 +195,10 @@ describe('chunk timeline merging', () => {
           segments: [{ start: 2, end: 4, text: 'crosses boundary' }],
         },
       ])
-    ).toEqual([{ start: 1_200, end: 1_201, text: 'crosses boundary' }]);
+    ).toEqual([{ start: 1_199, end: 1_201, text: 'crosses boundary' }]);
   });
 
-  it('clips a later segment that crosses previously emitted timeline coverage', () => {
+  it('discards a later segment that crosses emitted timeline coverage', () => {
     expect(
       mergeChunkSegments([
         {
@@ -190,9 +212,33 @@ describe('chunk timeline merging', () => {
           segments: [{ start: 2, end: 4, text: 'later words' }],
         },
       ])
+    ).toEqual([{ start: 1_198, end: 1_200, text: 'earlier words' }]);
+  });
+
+  it('uses emitted timestamp intervals instead of filling fragmented gaps to the chunk end', () => {
+    expect(
+      mergeChunkSegments([
+        {
+          startSeconds: 0,
+          endSeconds: 1_200,
+          segments: [
+            { start: 1_197, end: 1_198, text: 'first fragment' },
+            { start: 1_199, end: 1_200, text: 'second fragment' },
+          ],
+        },
+        {
+          startSeconds: 1_197,
+          endSeconds: 2_397,
+          segments: [
+            { start: 1, end: 2, text: 'gap speech' },
+            { start: 0.5, end: 1.5, text: 'stale overlap' },
+          ],
+        },
+      ])
     ).toEqual([
-      { start: 1_198, end: 1_200, text: 'earlier words' },
-      { start: 1_200, end: 1_201, text: 'later words' },
+      { start: 1_197, end: 1_198, text: 'first fragment' },
+      { start: 1_199, end: 1_200, text: 'second fragment' },
+      { start: 1_198, end: 1_199, text: 'gap speech' },
     ]);
   });
 });
