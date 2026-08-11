@@ -1,0 +1,113 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`upstream transcript contract > keeps the upstream tool surface and safety annotations stable 1`] = `
+[
+  {
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true,
+      "title": "Get Transcript",
+    },
+    "description": "Extract transcript from a YouTube video URL or ID. Automatically falls back to available languages if requested language is not available.",
+    "inputSchema": {
+      "properties": {
+        "include_timestamps": {
+          "default": false,
+          "description": "Include timestamps in output (e.g., '[0:05] text'). Useful for referencing specific moments. Default: false",
+          "type": "boolean",
+        },
+        "lang": {
+          "default": "en",
+          "description": "Language code for transcript (e.g., 'ko', 'en'). Will fall back to available language if not found.",
+          "type": "string",
+        },
+        "strip_ads": {
+          "default": true,
+          "description": "Filter out sponsored segments from transcript based on chapter markers (e.g., chapters marked as 'Werbung', 'Ad', 'Sponsor'). Default: true",
+          "type": "boolean",
+        },
+        "url": {
+          "description": "YouTube video URL or ID",
+          "type": "string",
+        },
+      },
+      "required": [
+        "url",
+      ],
+      "type": "object",
+    },
+    "name": "get_transcript",
+    "outputSchema": {
+      "properties": {
+        "content": {
+          "type": "string",
+        },
+        "meta": {
+          "description": "Title | Author | Subs | Views | Date",
+          "type": "string",
+        },
+      },
+      "required": [
+        "content",
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true,
+      "title": "Analyze Video (TwelveLabs Pegasus)",
+    },
+    "description": "Analyze a video with TwelveLabs Pegasus (video-understanding model) to generate a summary or answer a question. Unlike get_transcript, this reasons over what is shown on screen, so it works for videos with little or no speech. Requires a TWELVELABS_API_KEY and a publicly reachable direct video URL (e.g. .mp4/.mov/.webm); a YouTube watch page URL is NOT a direct media file and will not work.",
+    "inputSchema": {
+      "properties": {
+        "max_tokens": {
+          "default": 2048,
+          "description": "Maximum response length in tokens (2-4096 for pegasus1.2). Default: 2048",
+          "type": "number",
+        },
+        "model": {
+          "default": "pegasus1.2",
+          "description": "Pegasus model to use. Default: pegasus1.2",
+          "enum": [
+            "pegasus1.2",
+            "pegasus1.5",
+          ],
+          "type": "string",
+        },
+        "prompt": {
+          "default": "Summarize this video, highlighting the main topic, key events, and conclusion.",
+          "description": "Instruction or question for the model (e.g. 'Summarize this video in 3 sentences' or 'What products are shown?'). Default: a general summary.",
+          "type": "string",
+        },
+        "url": {
+          "description": "Publicly reachable direct video URL (e.g. an .mp4/.mov/.webm link or pre-signed URL). Not a YouTube watch page.",
+          "type": "string",
+        },
+      },
+      "required": [
+        "url",
+      ],
+      "type": "object",
+    },
+    "name": "analyze_video",
+    "outputSchema": {
+      "properties": {
+        "content": {
+          "description": "Generated analysis text",
+          "type": "string",
+        },
+        "meta": {
+          "description": "Model | finish reason",
+          "type": "string",
+        },
+      },
+      "required": [
+        "content",
+      ],
+      "type": "object",
+    },
+  },
+]
+`;

@@ -12,9 +12,11 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { getSubtitles, AdChapter, CaptionTrack } from './youtube-fetcher.js';
 import { analyzeVideo, PegasusModel } from './twelvelabs-analyzer.js';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 
 // Define tool configurations
-const TOOLS: Tool[] = [
+export const TOOLS: Tool[] = [
   {
     name: "get_transcript",
     description: "Extract transcript from a YouTube video URL or ID. Automatically falls back to available languages if requested language is not available.",
@@ -109,7 +111,7 @@ interface TranscriptLine {
   dur: number;
 }
 
-class YouTubeTranscriptExtractor {
+export class YouTubeTranscriptExtractor {
   /**
    * Extracts YouTube video ID from various URL formats or direct ID input
    */
@@ -469,7 +471,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error("Fatal server error:", error);
-  process.exit(1);
-});
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  main().catch((error) => {
+    console.error("Fatal server error:", error);
+    process.exit(1);
+  });
+}
