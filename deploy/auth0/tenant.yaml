@@ -1,0 +1,13 @@
+tenant:
+  name: youtube-remote-mcp
+  # Fill after dashboard creation, example only:
+  # issuer: https://youtube-mcp-xxxx.us.auth0.com/
+issuer: REPLACE_ME
+audience: https://youtube.openvm067.space
+scopes:
+  - transcript:read
+  - video:analyze
+allowed_claim: https://youtube.openvm067.space/mcp_allowed
+signing_alg: RS256
+dcr_enabled: false
+post_login_action: mcp-email-allowlist

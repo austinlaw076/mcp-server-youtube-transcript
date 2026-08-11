@@ -1,0 +1,4 @@
+# Insert before the catch-all http_status:404 rule in the effective cloudflared config.
+# Origin port must match REMOTE_MCP_PORT in the Remote MCP deployment configuration.
+  - hostname: youtube.openvm067.space
+    service: http://127.0.0.1:8741

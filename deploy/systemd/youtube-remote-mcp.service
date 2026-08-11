@@ -1,0 +1,21 @@
+[Unit]
+Description=YouTube Remote MCP (Auth0-protected loopback HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/austin/.codex/worktrees/yt-transcript-mcp-auth0
+ExecStart=/home/austin/.local/libexec/youtube-remote-mcp
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+# Hardening compatible with yt-dlp/whisper temp files
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/tmp /home/austin/.cache/yt-transcript-mcp /home/austin/.codex/worktrees/yt-transcript-mcp-auth0
+
+[Install]
+WantedBy=default.target
