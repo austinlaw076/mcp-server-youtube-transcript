@@ -93,7 +93,7 @@ it('queues only through start_transcription when captions are unavailable', asyn
 - Produces `ProviderUnavailableError` with provider and retryable reason.
 - Produces `AudioTranscriber` accepting `(audioFile, language, signal)`.
 
-- [ ] **Step 1: Write failing tests** for a DeepInfra-produced result, a mixed-provider result, and a retryable provider failure that advances to the next provider.
+- [ ] **Step 1: Write failing tests** for a DeepInfra-produced result, a mixed-provider result, and a `ProviderUnavailableError` retryable-error contract. Actual production provider-chain fallback coverage belongs to Task 3 P02-P07; Task 1 must not implement or pretend to test that future provider chain.
 - [ ] **Step 2: Run `npm exec vitest -- run src/transcription/pipeline.test.ts`**; expect missing source/type failures.
 - [ ] **Step 3: Add minimal provider-neutral types** without changing existing Groq behavior.
 - [ ] **Step 4: Re-run the focused test**; expect PASS.
