@@ -1,16 +1,22 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`superset tool contract snapshot > exposes exactly three tools with source enum and annotations 1`] = `
+exports[`superset tool contract snapshot > exposes the complete tool set with lifecycle schemas, sources, and annotations 1`] = `
 {
   "actualSources": [
     "youtube_subtitles",
     "groq_whisper",
+    "deepinfra_whisper",
     "whisper",
+    "mixed_whisper",
   ],
   "scopesPlanned": {
     "analyze_video": "video:analyze",
+    "cancel_transcription": "transcript:read",
     "get_transcript": "transcript:read",
+    "get_transcription_result": "transcript:read",
+    "get_transcription_status": "transcript:read",
     "get_video_info": "transcript:read",
+    "start_transcription": "transcript:read",
   },
   "tools": [
     {
@@ -23,12 +29,89 @@ exports[`superset tool contract snapshot > exposes exactly three tools with sour
       "required": [
         "url",
       ],
+      "resultSourceEnum": [
+        "youtube_subtitles",
+        "groq_whisper",
+        "whisper",
+      ],
       "sourceEnum": [
         "auto",
         "youtube_subtitles",
         "whisper",
         "groq_whisper",
       ],
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Start Transcription",
+      },
+      "name": "start_transcription",
+      "required": [
+        "url",
+      ],
+      "resultSourceEnum": [
+        "youtube_subtitles",
+        "groq_whisper",
+        "deepinfra_whisper",
+        "whisper",
+        "mixed_whisper",
+      ],
+      "sourceEnum": null,
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Get Transcription Status",
+      },
+      "name": "get_transcription_status",
+      "required": [
+        "job_id",
+      ],
+      "resultSourceEnum": null,
+      "sourceEnum": null,
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Get Transcription Result",
+      },
+      "name": "get_transcription_result",
+      "required": [
+        "job_id",
+      ],
+      "resultSourceEnum": [
+        "youtube_subtitles",
+        "groq_whisper",
+        "deepinfra_whisper",
+        "whisper",
+        "mixed_whisper",
+      ],
+      "sourceEnum": null,
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Cancel Transcription",
+      },
+      "name": "cancel_transcription",
+      "required": [
+        "job_id",
+      ],
+      "resultSourceEnum": null,
+      "sourceEnum": null,
     },
     {
       "annotations": {
@@ -40,6 +123,7 @@ exports[`superset tool contract snapshot > exposes exactly three tools with sour
       "required": [
         "url",
       ],
+      "resultSourceEnum": null,
       "sourceEnum": null,
     },
     {
@@ -52,6 +136,7 @@ exports[`superset tool contract snapshot > exposes exactly three tools with sour
       "required": [
         "url",
       ],
+      "resultSourceEnum": null,
       "sourceEnum": null,
     },
   ],

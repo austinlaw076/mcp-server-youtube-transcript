@@ -17,6 +17,8 @@ import {
 } from '../transcription/types.js';
 import { authorizeTool, InsufficientScopeError } from '../auth/authorize-tool.js';
 import type { Semaphore } from '../runtime/concurrency.js';
+import type { Job, JobStore, JobStatus } from '../jobs/store.js';
+import type { TranscriptionWorker } from '../jobs/worker.js';
 
 interface TranscriptLine {
   text: string;
@@ -42,7 +44,26 @@ export type ToolDependencies = {
     transcript: Semaphore;
     analysis: Semaphore;
   };
+  jobStore?: Pick<JobStore, 'create' | 'get'>;
+  transcriptionWorker?: Pick<TranscriptionWorker, 'enqueue' | 'cancel'>;
 };
+
+const TRANSCRIPTION_LIFECYCLE_TOOLS = new Set([
+  'start_transcription',
+  'get_transcription_status',
+  'get_transcription_result',
+  'cancel_transcription',
+]);
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const POLL_INTERVAL_SECONDS = 5;
+const ACTUAL_SOURCES = new Set([
+  'youtube_subtitles',
+  'groq_whisper',
+  'deepinfra_whisper',
+  'whisper',
+  'mixed_whisper',
+]);
+const PROVIDER_SOURCES = new Set(['groq_whisper', 'deepinfra_whisper', 'whisper']);
 
 export class YouTubeTranscriptExtractor {
   constructor(private readonly deps: ToolDependencies = {}) {}
@@ -166,7 +187,7 @@ export async function handleToolCall(
     : deps.getAuth?.();
 
   try {
-    authorizeTool(name, authInfo);
+    authorizeTool(TRANSCRIPTION_LIFECYCLE_TOOLS.has(name) ? 'get_transcript' : name, authInfo);
   } catch (error) {
     if (error instanceof InsufficientScopeError) {
       throw new McpError(ErrorCode.InvalidRequest, error.message);
@@ -192,6 +213,14 @@ export async function handleToolCall(
         release?.();
       }
     }
+    case 'start_transcription':
+      return handleStartTranscription(args, extractor, runTranscribe, deps);
+    case 'get_transcription_status':
+      return handleGetTranscriptionStatus(args, deps);
+    case 'get_transcription_result':
+      return handleGetTranscriptionResult(args, deps);
+    case 'cancel_transcription':
+      return handleCancelTranscription(args, deps);
     case 'get_video_info': {
       const release = deps.semaphores?.transcript.tryAcquire();
       if (deps.semaphores && !release) {
@@ -217,6 +246,194 @@ export async function handleToolCall(
     default:
       throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
   }
+}
+
+async function handleStartTranscription(
+  args: Record<string, unknown>,
+  extractor: YouTubeTranscriptExtractor,
+  runTranscribe: typeof transcribe,
+  deps: ToolDependencies,
+): Promise<CallToolResult> {
+  const { url, lang = 'en', strategy = 'auto' } = args;
+  if (!url || typeof url !== 'string') {
+    throw new McpError(ErrorCode.InvalidParams, 'URL parameter is required and must be a string');
+  }
+  if (typeof lang !== 'string') {
+    throw new McpError(ErrorCode.InvalidParams, 'Language code must be a string');
+  }
+  if (strategy !== 'auto') {
+    throw new McpError(ErrorCode.InvalidParams, 'strategy must be auto');
+  }
+
+  try {
+    const captions = await handleGetTranscript(
+      { url, lang, source: 'youtube_subtitles' },
+      extractor,
+      runTranscribe,
+    );
+    return {
+      ...captions,
+      structuredContent: {
+        status: 'succeeded',
+        ...captions.structuredContent,
+      },
+    };
+  } catch (error) {
+    if (!isSubtitleUnavailableResponse(error)) throw error;
+  }
+
+  const { videoId } = normalizeYouTubeInput(url);
+  if (!deps.jobStore || !deps.transcriptionWorker) {
+    throw new McpError(ErrorCode.InternalError, 'Transcription job could not be started');
+  }
+
+  try {
+    const job = await deps.jobStore.create({ videoId, language: lang, source: 'auto' });
+    if (job.status === 'queued') deps.transcriptionWorker.enqueue(job.id);
+    return lifecycleStateResult(job);
+  } catch (error) {
+    console.error('[youtube-transcript] transcription job start failed');
+    if (error instanceof Error && error.message.includes('Job capacity reached')) {
+      throw new McpError(
+        ErrorCode.InternalError,
+        'Transcription tenant capacity reached; retry later',
+      );
+    }
+    throw new McpError(ErrorCode.InternalError, 'Transcription job could not be started');
+  }
+}
+
+async function handleGetTranscriptionStatus(
+  args: Record<string, unknown>,
+  deps: ToolDependencies,
+): Promise<CallToolResult> {
+  const jobId = validateJobId(args.job_id);
+  const job = await readJob(jobId, deps, 'Transcription status is temporarily unavailable');
+  return lifecycleStateResult(job);
+}
+
+async function handleGetTranscriptionResult(
+  args: Record<string, unknown>,
+  deps: ToolDependencies,
+): Promise<CallToolResult> {
+  const jobId = validateJobId(args.job_id);
+  const job = await readJob(jobId, deps, 'Transcription result is temporarily unavailable');
+  if (job.status !== 'succeeded') return lifecycleStateResult(job);
+
+  const stored = isRecord(job.result) ? job.result : undefined;
+  if (!stored || typeof stored.text !== 'string') {
+    throw new McpError(ErrorCode.InternalError, 'Transcription result is temporarily unavailable');
+  }
+
+  const structured: Record<string, unknown> = {
+    job_id: job.id,
+    status: job.status,
+    content: stored.text,
+  };
+  if (typeof stored.source === 'string' && ACTUAL_SOURCES.has(stored.source)) {
+    structured.source = stored.source;
+  }
+  const counts = sanitizeProviderChunkCounts(stored.provider_chunk_counts);
+  if (counts) structured.provider_chunk_counts = counts;
+
+  return {
+    content: [{ type: 'text' as const, text: stored.text }],
+    structuredContent: structured,
+  };
+}
+
+async function handleCancelTranscription(
+  args: Record<string, unknown>,
+  deps: ToolDependencies,
+): Promise<CallToolResult> {
+  const jobId = validateJobId(args.job_id);
+  if (!deps.transcriptionWorker) {
+    throw new McpError(ErrorCode.InternalError, 'Transcription cancellation is temporarily unavailable');
+  }
+  try {
+    const job = await deps.transcriptionWorker.cancel(jobId);
+    const structured = {
+      job_id: job.id,
+      status: job.status,
+      cancelled: job.status === 'cancelled',
+    };
+    return jsonResult(structured);
+  } catch (error) {
+    console.error('[youtube-transcript] transcription cancellation failed');
+    if (error instanceof Error && error.message.startsWith('Job not found:')) {
+      throw new McpError(ErrorCode.InvalidParams, 'Transcription job not found');
+    }
+    throw new McpError(
+      ErrorCode.InternalError,
+      'Transcription cancellation is temporarily unavailable',
+    );
+  }
+}
+
+function validateJobId(value: unknown): string {
+  if (typeof value !== 'string' || !UUID_V4.test(value)) {
+    throw new McpError(ErrorCode.InvalidParams, 'job_id must be a valid UUIDv4');
+  }
+  return value;
+}
+
+async function readJob(
+  jobId: string,
+  deps: ToolDependencies,
+  unavailableMessage: string,
+): Promise<Job> {
+  if (!deps.jobStore) throw new McpError(ErrorCode.InternalError, unavailableMessage);
+  try {
+    const job = await deps.jobStore.get(jobId);
+    if (!job) throw new McpError(ErrorCode.InvalidParams, 'Transcription job not found');
+    return job;
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    console.error('[youtube-transcript] transcription job read failed');
+    throw new McpError(ErrorCode.InternalError, unavailableMessage);
+  }
+}
+
+function lifecycleStateResult(job: Job): CallToolResult {
+  const structured: Record<string, unknown> = {
+    job_id: job.id,
+    status: job.status,
+  };
+  if (isActiveStatus(job.status)) structured.poll_interval_seconds = POLL_INTERVAL_SECONDS;
+  if (job.status === 'failed') structured.error = 'Transcription failed';
+  return jsonResult(structured);
+}
+
+function isActiveStatus(status: JobStatus): boolean {
+  return status === 'queued' || status === 'running';
+}
+
+function jsonResult(structured: Record<string, unknown>): CallToolResult {
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(structured) }],
+    structuredContent: structured,
+  };
+}
+
+function isSubtitleUnavailableResponse(error: unknown): boolean {
+  return error instanceof McpError
+    && error.code === ErrorCode.InvalidParams
+    && error.message.includes('No subtitles are available for this video');
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizeProviderChunkCounts(value: unknown): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const counts: Record<string, number> = {};
+  for (const [provider, count] of Object.entries(value)) {
+    if (PROVIDER_SOURCES.has(provider) && Number.isInteger(count) && (count as number) >= 0) {
+      counts[provider] = count as number;
+    }
+  }
+  return Object.keys(counts).length > 0 ? counts : undefined;
 }
 
 async function handleGetTranscript(

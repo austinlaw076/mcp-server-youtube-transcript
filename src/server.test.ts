@@ -19,12 +19,20 @@ describe('createTranscriptServer factory', () => {
     const toolsB = await invokeList(b);
     expect(toolsA.map((t: { name: string }) => t.name)).toEqual([
       'get_transcript',
+      'start_transcription',
+      'get_transcription_status',
+      'get_transcription_result',
+      'cancel_transcription',
       'get_video_info',
       'analyze_video',
     ]);
     expect(toolsB.map((t: { name: string }) => t.name)).toEqual(toolsA.map((t: { name: string }) => t.name));
     expect(TOOLS.map((t) => t.name)).toEqual([
       'get_transcript',
+      'start_transcription',
+      'get_transcription_status',
+      'get_transcription_result',
+      'cancel_transcription',
       'get_video_info',
       'analyze_video',
     ]);
@@ -42,7 +50,7 @@ describe('createTranscriptServer factory', () => {
     const server = createTranscriptServer();
     // Server exists and can list tools without connect()
     const tools = await invokeList(server);
-    expect(tools).toHaveLength(3);
+    expect(tools).toHaveLength(7);
     await server.close().catch(() => undefined);
   });
 

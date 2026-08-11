@@ -1,5 +1,15 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
 
+const ACTUAL_TRANSCRIPT_SOURCES = [
+  'youtube_subtitles',
+  'groq_whisper',
+  'deepinfra_whisper',
+  'whisper',
+  'mixed_whisper',
+];
+
+const JOB_STATUS_VALUES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
+
 export const TOOLS: Tool[] = [
   {
     name: 'get_transcript',
@@ -64,6 +74,139 @@ export const TOOLS: Tool[] = [
       title: 'Get Transcript',
       readOnlyHint: true,
       openWorldHint: true,
+    },
+  },
+  {
+    name: 'start_transcription',
+    description:
+      'Start a transcript request. Tries YouTube captions synchronously, then queues the durable audio transcription chain only when captions are unavailable.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'YouTube video URL or ID',
+        },
+        lang: {
+          type: 'string',
+          description: 'Preferred transcript language code',
+          default: 'en',
+        },
+        strategy: {
+          type: 'string',
+          enum: ['auto'],
+          description: 'Try YouTube captions first, then queue audio transcription if unavailable',
+          default: 'auto',
+        },
+      },
+      required: ['url'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', format: 'uuid' },
+        status: { type: 'string', enum: JOB_STATUS_VALUES },
+        poll_interval_seconds: { type: 'number' },
+        content: { type: 'string' },
+        source: { type: 'string', enum: ACTUAL_TRANSCRIPT_SOURCES },
+      },
+      required: ['status'],
+    },
+    annotations: {
+      title: 'Start Transcription',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: 'get_transcription_status',
+    description: 'Get sanitized lifecycle state for a durable transcription job.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', format: 'uuid', description: 'UUIDv4 transcription job id' },
+      },
+      required: ['job_id'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', format: 'uuid' },
+        status: { type: 'string', enum: JOB_STATUS_VALUES },
+        poll_interval_seconds: { type: 'number' },
+        error: { type: 'string' },
+      },
+      required: ['job_id', 'status'],
+    },
+    annotations: {
+      title: 'Get Transcription Status',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'get_transcription_result',
+    description: 'Return completed transcript text, or sanitized lifecycle state while unavailable.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', format: 'uuid', description: 'UUIDv4 transcription job id' },
+      },
+      required: ['job_id'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', format: 'uuid' },
+        status: { type: 'string', enum: JOB_STATUS_VALUES },
+        poll_interval_seconds: { type: 'number' },
+        error: { type: 'string' },
+        content: { type: 'string' },
+        source: { type: 'string', enum: ACTUAL_TRANSCRIPT_SOURCES },
+        provider_chunk_counts: {
+          type: 'object',
+          additionalProperties: { type: 'number' },
+        },
+      },
+      required: ['job_id', 'status'],
+    },
+    annotations: {
+      title: 'Get Transcription Result',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'cancel_transcription',
+    description: 'Idempotently cancel a queued or running transcription job.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', format: 'uuid', description: 'UUIDv4 transcription job id' },
+      },
+      required: ['job_id'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', format: 'uuid' },
+        status: { type: 'string', enum: JOB_STATUS_VALUES },
+        cancelled: { type: 'boolean' },
+      },
+      required: ['job_id', 'status', 'cancelled'],
+    },
+    annotations: {
+      title: 'Cancel Transcription',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {

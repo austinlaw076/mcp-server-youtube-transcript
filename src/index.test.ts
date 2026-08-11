@@ -70,13 +70,17 @@ describe('upstream transcript contract', () => {
   it('keeps the upstream tool surface and safety annotations stable', () => {
     expect(TOOLS.map(({ name }) => name)).toEqual([
       'get_transcript',
+      'start_transcription',
+      'get_transcription_status',
+      'get_transcription_result',
+      'cancel_transcription',
       'get_video_info',
       'analyze_video',
     ]);
     expect(TOOLS).toMatchSnapshot();
-    for (const tool of TOOLS) {
-      expect(tool.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
-      expect(tool.inputSchema.required).toContain('url');
-    }
+    expect(TOOLS.find(({ name }) => name === 'start_transcription')?.annotations?.readOnlyHint).toBe(false);
+    expect(TOOLS.find(({ name }) => name === 'cancel_transcription')?.annotations?.readOnlyHint).toBe(false);
+    expect(TOOLS.find(({ name }) => name === 'get_transcription_status')?.annotations?.readOnlyHint).toBe(true);
+    expect(TOOLS.find(({ name }) => name === 'get_transcription_result')?.annotations?.readOnlyHint).toBe(true);
   });
 });

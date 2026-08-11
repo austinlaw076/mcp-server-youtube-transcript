@@ -100,6 +100,256 @@ exports[`upstream transcript contract > keeps the upstream tool surface and safe
   },
   {
     "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Start Transcription",
+    },
+    "description": "Start a transcript request. Tries YouTube captions synchronously, then queues the durable audio transcription chain only when captions are unavailable.",
+    "inputSchema": {
+      "properties": {
+        "lang": {
+          "default": "en",
+          "description": "Preferred transcript language code",
+          "type": "string",
+        },
+        "strategy": {
+          "default": "auto",
+          "description": "Try YouTube captions first, then queue audio transcription if unavailable",
+          "enum": [
+            "auto",
+          ],
+          "type": "string",
+        },
+        "url": {
+          "description": "YouTube video URL or ID",
+          "type": "string",
+        },
+      },
+      "required": [
+        "url",
+      ],
+      "type": "object",
+    },
+    "name": "start_transcription",
+    "outputSchema": {
+      "properties": {
+        "content": {
+          "type": "string",
+        },
+        "job_id": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "poll_interval_seconds": {
+          "type": "number",
+        },
+        "source": {
+          "enum": [
+            "youtube_subtitles",
+            "groq_whisper",
+            "deepinfra_whisper",
+            "whisper",
+            "mixed_whisper",
+          ],
+          "type": "string",
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled",
+          ],
+          "type": "string",
+        },
+      },
+      "required": [
+        "status",
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Get Transcription Status",
+    },
+    "description": "Get sanitized lifecycle state for a durable transcription job.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "description": "UUIDv4 transcription job id",
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "job_id",
+      ],
+      "type": "object",
+    },
+    "name": "get_transcription_status",
+    "outputSchema": {
+      "properties": {
+        "error": {
+          "type": "string",
+        },
+        "job_id": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "poll_interval_seconds": {
+          "type": "number",
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled",
+          ],
+          "type": "string",
+        },
+      },
+      "required": [
+        "job_id",
+        "status",
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Get Transcription Result",
+    },
+    "description": "Return completed transcript text, or sanitized lifecycle state while unavailable.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "description": "UUIDv4 transcription job id",
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "job_id",
+      ],
+      "type": "object",
+    },
+    "name": "get_transcription_result",
+    "outputSchema": {
+      "properties": {
+        "content": {
+          "type": "string",
+        },
+        "error": {
+          "type": "string",
+        },
+        "job_id": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "poll_interval_seconds": {
+          "type": "number",
+        },
+        "provider_chunk_counts": {
+          "additionalProperties": {
+            "type": "number",
+          },
+          "type": "object",
+        },
+        "source": {
+          "enum": [
+            "youtube_subtitles",
+            "groq_whisper",
+            "deepinfra_whisper",
+            "whisper",
+            "mixed_whisper",
+          ],
+          "type": "string",
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled",
+          ],
+          "type": "string",
+        },
+      },
+      "required": [
+        "job_id",
+        "status",
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Cancel Transcription",
+    },
+    "description": "Idempotently cancel a queued or running transcription job.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "description": "UUIDv4 transcription job id",
+          "format": "uuid",
+          "type": "string",
+        },
+      },
+      "required": [
+        "job_id",
+      ],
+      "type": "object",
+    },
+    "name": "cancel_transcription",
+    "outputSchema": {
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+        },
+        "job_id": {
+          "format": "uuid",
+          "type": "string",
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled",
+          ],
+          "type": "string",
+        },
+      },
+      "required": [
+        "job_id",
+        "status",
+        "cancelled",
+      ],
+      "type": "object",
+    },
+  },
+  {
+    "annotations": {
       "openWorldHint": true,
       "readOnlyHint": true,
       "title": "Get Video Info",
