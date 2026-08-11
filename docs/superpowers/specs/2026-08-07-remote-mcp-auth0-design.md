@@ -49,7 +49,7 @@ The resulting public tool contract is a feature superset:
 
 - `get_transcript` keeps the new base's `lang`, `include_timestamps`, and
   `strip_ads` inputs and adds the existing
-  `source=auto|youtube_subtitles|whisper` selection.
+  `source=auto|youtube_subtitles|whisper|groq_whisper` selection.
 - `source=auto` attempts YouTube subtitles first. It enters the Groq Whisper
   then local CPU faster-whisper chain only when the subtitle adapter raises the
   explicit typed `SubtitleUnavailableError`; HTTP 429, authentication, timeout,
@@ -58,6 +58,10 @@ The resulting public tool contract is a feature superset:
   result, never after Groq 429, authentication, timeout, or parse failures. The
   language, timestamp, and ad-filtering options apply when the selected source
   can support them; the result explicitly reports which options were applied.
+- `source=groq_whisper` is a legacy explicit audio mode: it calls Groq Whisper
+  directly, then local CPU faster-whisper only for an explicit typed
+  Groq-unavailable result (never for Groq 429, authentication, timeout, or parse
+  failures). Results still report the actual source, engine, and model.
 - `get_video_info` is retained as a separate tool.
 - `analyze_video` accepts both direct media URLs from the new base and YouTube
   watch URLs through the existing controlled download-and-upload path.
@@ -126,15 +130,20 @@ with PKCE S256. The compatibility gate has a deliberately staged sequence:
    success is not recorded within 15 minutes, the watchdog performs that
    rollback and the same public fail-closed proof follows.
 
-Dynamic Client Registration (DCR) is an explicit separately-approved branch,
-not a CIMD prerequisite. It can begin only after CIMD discovery has failed, the
-first controlled route has been rolled back, and public fail-closed status has
-been verified. Only then may DCR ACL, permitted domain-level connection,
-third-party-client grant, audience, scopes, and callback prerequisites be
-prepared and separately approved. That approval may authorize a new controlled
-15-minute window on the same `https://youtube.openvm067.space/mcp` endpoint,
-with a newly armed watchdog, a present operator, live token/allowlist tests, and
-the same immediate/manual-or-watchdog rollback rule.
+Dynamic Client Registration (DCR) is disabled by default and is an explicit
+separately-approved branch, not a CIMD prerequisite. Before every CIMD window,
+prove a registration attempt is denied. DCR can begin only after CIMD discovery
+has failed, the first controlled route has been rolled back, and public
+fail-closed status has been verified. Only then may DCR ACL, permitted
+domain-level connection, third-party-client grant, audience, scopes, and
+callback prerequisites be prepared and separately approved. The strict,
+verifiable registration ACL must prove a negative registration test before
+enable and an unauthorized negative registration test after enable; if the ACL
+cannot be proven, leave DCR disabled and stop the rollout. That approval may
+authorize a new controlled 15-minute window on the same
+`https://youtube.openvm067.space/mcp` endpoint, with a newly armed watchdog, a
+present operator, live token/allowlist tests, and the same
+immediate/manual-or-watchdog rollback rule.
 
 The Remote MCP server will expose protected-resource metadata at:
 
@@ -190,6 +199,8 @@ The transport refactor must preserve these contracts:
   timeout, parse, or other backend failures.
 - `source=youtube_subtitles` uses only YouTube subtitles.
 - `source=whisper` uses only local CPU Whisper and never Gemini or Groq.
+- `source=groq_whisper` is accepted as a legacy explicit input mode and calls
+  direct Groq Whisper, then local CPU Whisper only on typed Groq-unavailable.
 - Transcript results report the actual source (`youtube_subtitles`,
   `groq_whisper`, or `whisper`), engine, model, and detected language; `auto`
   is an input selection only and must never be reported as the output source.
@@ -255,6 +266,18 @@ requires a public fail-closed probe. Any failed ChatGPT discovery, OAuth, or
 tool canary triggers immediate manual ingress removal or backup restore followed
 by that same proof.
 
+The watchdog is a later scoped deployment task, not part of this documentation
+change: install a dedicated root-owned, non-user-writable restore helper and a
+separately named transient/oneshot systemd watchdog unit without modifying
+`cloudflared.service`. The arm procedure accepts only a validated effective
+config path, SHA-256 manifest, and zstd snapshot generated in that same
+procedure. Its fixed order is snapshot/manifest verification, watchdog-active
+proof, then ingress reload. On expiry it atomically restores the snapshot,
+verifies the checksum, reloads system `cloudflared.service`, validates its
+actually loaded config, and proves public `/mcp` fails closed. A pre-public
+watchdog firing canary is required; success disarm is allowed only after ChatGPT
+CIMD tools pass.
+
 ## Error Handling
 
 - Missing or invalid authentication returns a standards-compliant OAuth 401
@@ -277,6 +300,8 @@ The deployment is complete only when all checks pass:
 2. Before public routing, local issuer/authorization tests prove Auth0 PKCE
    metadata and the fail-closed allowlist; an account outside the allowlist
    cannot complete authorization.
+   DCR registration remains disabled and a registration-denied test passes
+   before every CIMD window.
 3. The route is created only after its zstd backup, loaded-config/container
    proof, local health proof, unauthenticated `/mcp` 401 proof, and an
    independent one-shot systemd watchdog is armed. The designated operator stays
@@ -304,9 +329,15 @@ The deployment is complete only when all checks pass:
     armed watchdog restores the exact zstd snapshot, reloads/verifies
     `cloudflared.service`, and the same proof is recorded.
 14. DCR is considered only after CIMD discovery has failed and the first route
-    rollback is verified closed; a new approval and separately armed 15-minute
-    window on the same endpoint are required.
-15. Cloudflare rollback restore is drilled from the zstd backup against the
+    rollback is verified closed; a new approval, provable strict ACL, negative
+    registration tests before and after enable, and separately armed 15-minute
+    window on the same endpoint are required. If its ACL cannot be proven, DCR
+    stays disabled and the rollout stops.
+15. The root-owned helper and transient/oneshot watchdog unit are installed by
+    the later scoped task and pass a pre-public firing canary. Arm order is
+    snapshot/manifest verification, watchdog-active proof, then ingress reload;
+    only completed ChatGPT CIMD tool tests may explicitly disarm it.
+16. Cloudflare rollback restore is drilled from the zstd backup against the
     exact route, with all existing hostname regressions rechecked.
 
 Local unit and integration tests are necessary but do not constitute completion
@@ -317,9 +348,9 @@ without a real ChatGPT OAuth link and tool-call round trip.
 - **Auth0 incompatibility:** Prove tenant-only PKCE metadata and allowlist
   behavior before routing, then run the live CIMD/PKCE gate only through the
   controlled reachable production endpoint. DCR follows only a failed and
-  rolled-back CIMD attempt, requires new approval and its own 15-minute
-  watchdog-guarded window on that same endpoint, with live token and allowlist
-  evidence.
+  rolled-back CIMD attempt, requires new approval, a provable strict ACL and
+  negative registration tests, and its own 15-minute watchdog-guarded window on
+  that same endpoint, with live token and allowlist evidence.
 - **Public quota abuse:** Enforce allowlist, claim, scopes, rate limits, and
   separate concurrency gates.
 - **Transport refactor regression:** Keep tool handlers transport-independent

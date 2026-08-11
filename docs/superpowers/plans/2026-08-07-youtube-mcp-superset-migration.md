@@ -10,9 +10,12 @@
 
 ## Global Constraints
 
-- Preserve `source=auto|youtube_subtitles|whisper` and always return the actual
+- Preserve `source=auto|youtube_subtitles|whisper|groq_whisper` and always return the actual
   source (`youtube_subtitles`, `groq_whisper`, or `whisper`; never `auto`).
 - `source=whisper` is local CPU-only and must never call Groq or Gemini.
+- `source=groq_whisper` is the legacy direct-Groq mode and calls local Whisper
+  only after an explicit typed Groq-unavailable result, never after Groq 429,
+  authentication, timeout, or parse failures.
 - `source=auto` enters Groq Whisper then local faster-whisper only after an
   explicit `SubtitleUnavailableError`; 429, authentication, timeout, parse, and
   other backend failures return without fallback. Local Whisper follows Groq
@@ -146,7 +149,10 @@ Use injected fakes to assert: subtitle success stops fallback;
 `SubtitleUnavailableError` alone starts Groq then (only on typed
 Groq-unavailable) local Whisper; subtitle/Groq 429, authentication, timeout,
 and parse failures never fall back; `source=whisper` calls local only;
-`source=youtube_subtitles` never downloads audio; every result reports exactly
+`source=groq_whisper` calls Groq directly then local only on typed
+Groq-unavailable. Contract-test all four input modes (`auto`,
+`youtube_subtitles`, `whisper`, `groq_whisper`); `source=youtube_subtitles`
+never downloads audio; every result reports exactly
 `youtube_subtitles`, `groq_whisper`, or `whisper`, never `auto`.
 
 - [ ] **Step 2: Run tests and confirm missing pipeline failure**
@@ -250,7 +256,10 @@ Commit as `feat: support direct and youtube video analysis inputs`.
 
 - [ ] **Step 1: Add a single contract snapshot test**
 
-Snapshot tool names, required inputs, source enum, output metadata fields, scopes-to-be-added, and annotations. Assert exactly `get_transcript`, `get_video_info`, and `analyze_video`.
+Snapshot tool names, required inputs, the four-value source enum (`auto`,
+`youtube_subtitles`, `whisper`, `groq_whisper`), output metadata fields,
+scopes-to-be-added, and annotations. Assert exactly `get_transcript`,
+`get_video_info`, and `analyze_video`.
 
 - [ ] **Step 2: Run all verification**
 

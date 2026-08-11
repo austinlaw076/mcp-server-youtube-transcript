@@ -18,11 +18,13 @@
 - Bind only to `127.0.0.1`; never expose the origin port publicly.
 - Keep stdio and HTTP processes independent.
 - Never log bearer tokens, Auth0 secrets, BWS values, or raw process environments.
-- Preserve `source=auto|youtube_subtitles|whisper`: `auto` may enter the Groq
+- Preserve `source=auto|youtube_subtitles|whisper|groq_whisper`: `auto` may enter the Groq
   then local Whisper path only on explicit `SubtitleUnavailableError`, never on
   429, authentication, timeout, parse, or other backend failures. Actual source
   output is exactly `youtube_subtitles`, `groq_whisper`, or `whisper`; the
-  `whisper` input never calls Groq.
+  `whisper` input never calls Groq. Legacy `groq_whisper` calls Groq directly
+  and may call local Whisper only on a typed Groq-unavailable result, never on
+  Groq 429, authentication, timeout, or parse failure.
 
 ---
 
@@ -140,7 +142,10 @@ Allow the configured public host and loopback probe host only. Reject mismatched
 Add HTTP contract tests using injected subtitle/Groq/local fakes. Assert only
 `SubtitleUnavailableError` begins the audio fallback chain, 429/authentication/
 timeout/parse errors never fall back, `source=whisper` never invokes Groq, and
-returned metadata reports `youtube_subtitles`, `groq_whisper`, or `whisper`.
+`source=groq_whisper` calls direct Groq then local only on typed
+Groq-unavailable. Contract-test all four input modes (`auto`,
+`youtube_subtitles`, `whisper`, `groq_whisper`) and assert returned metadata
+reports `youtube_subtitles`, `groq_whisper`, or `whisper`.
 
 - [ ] **Step 6: Run tests and commit**
 
