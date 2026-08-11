@@ -34,7 +34,7 @@ test('creates UUIDv4 jobs and persists schema metadata', async () => {
     const job = await store.create(input());
     assert.match(job.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     assert.equal(job.status, 'queued');
-    assert.equal(await store.schemaVersion(), 2);
+    assert.equal(await store.schemaVersion(), 3);
   });
 });
 
@@ -47,21 +47,44 @@ test('deduplicates equivalent active queued or running jobs atomically', async (
     assert.equal((await store.create(input())).id, jobs[0].id);
     const database = new DatabaseSync(join(stateDir, 'jobs.sqlite'));
     try {
-      const index = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'jobs_one_active_slot_per_request'")
+      const index = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'jobs_one_global_active_slot_per_status'")
         .get() as { sql: string };
-      assert.match(index.sql, /UNIQUE INDEX[\s\S]*ON jobs\(request_key\) WHERE status IN \('queued', 'running'\)/);
+      assert.match(index.sql, /UNIQUE INDEX[\s\S]*ON jobs\(status\) WHERE status IN \('queued', 'running'\)/);
     } finally {
       database.close();
     }
   });
 });
 
-test('allows at most one active running-or-queued job for a request key', async () => {
+test('enforces an atomic global cap of one queued and one running job', async () => {
   await withStore(async (store) => {
-    const first = await store.create(input());
-    await store.transition(first.id, 'running');
-    assert.equal((await store.create(input())).id, first.id);
+    const queued = await store.create(input());
+    await assert.rejects(() => store.create(input({ videoId: 'distinct-queued' })), /^Error: Job capacity reached$/);
+    await store.transition(queued.id, 'running');
+    const nextQueued = await store.create(input({ videoId: 'distinct-queued' }));
+    assert.equal(nextQueued.status, 'queued');
+    await assert.rejects(() => store.create(input({ videoId: 'another-distinct' })), /^Error: Job capacity reached$/);
   });
+});
+
+test('serializes concurrent distinct requests against the global queued capacity', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'yt-transcript-jobs-capacity-'));
+  const first = new JobStore({ stateDir });
+  const second = new JobStore({ stateDir });
+  try {
+    await first.initialize();
+    await second.initialize();
+    const outcomes = await Promise.allSettled([
+      first.create(input({ videoId: 'concurrent-a' })),
+      second.create(input({ videoId: 'concurrent-b' })),
+    ]);
+    assert.equal(outcomes.filter((outcome) => outcome.status === 'fulfilled').length, 1);
+    assert.equal(outcomes.filter((outcome) => outcome.status === 'rejected').length, 1);
+  } finally {
+    await first.close();
+    await second.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
 });
 
 test('cancellation is idempotent and never overwrites a terminal result', async () => {
@@ -177,28 +200,31 @@ test('backs up legacy databases before migration and rejects future schemas with
     await store.initialize();
     await store.close();
     assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v0-.*\.sqlite$/.test(name)));
-    assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v1-.*\.sqlite$/.test(name)));
 
     const future = new DatabaseSync(databasePath);
     future.exec("UPDATE job_store_meta SET value = '999' WHERE key = 'schema_version';");
     future.close();
+    await chmod(stateDir, 0o755);
+    await chmod(databasePath, 0o644);
     const before = await readFile(databasePath);
     const beforeFiles = await readdir(stateDir);
     await assert.rejects(() => new JobStore({ stateDir }).initialize(), /Unsupported JobStore schema version: 999/);
     assert.deepEqual(await readFile(databasePath), before);
     assert.deepEqual(await readdir(stateDir), beforeFiles);
+    assert.equal((await stat(stateDir)).mode & 0o777, 0o755);
+    assert.equal((await stat(databasePath)).mode & 0o777, 0o644);
   } finally {
     await rm(stateDir, { recursive: true, force: true });
   }
 });
 
-test('migrates v1 active-job indexes with a timestamped v1 backup', async () => {
+test('migrates v2 active-job indexes with a timestamped v2 backup', async () => {
   const stateDir = await mkdtemp(join(tmpdir(), 'yt-transcript-jobs-v1-migration-'));
   const databasePath = join(stateDir, 'jobs.sqlite');
   try {
-    const v1 = new DatabaseSync(databasePath);
-    v1.exec(`CREATE TABLE job_store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      INSERT INTO job_store_meta (key, value) VALUES ('schema_version', '1');
+    const v2 = new DatabaseSync(databasePath);
+    v2.exec(`CREATE TABLE job_store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO job_store_meta (key, value) VALUES ('schema_version', '2');
       CREATE TABLE jobs (
         id TEXT PRIMARY KEY, request_key TEXT NOT NULL, video_id TEXT NOT NULL, language TEXT NOT NULL,
         source TEXT NOT NULL, status TEXT NOT NULL, result TEXT, error TEXT,
@@ -206,13 +232,35 @@ test('migrates v1 active-job indexes with a timestamped v1 backup', async () => 
       );
       CREATE UNIQUE INDEX jobs_one_active_slot_per_request
         ON jobs(request_key, status) WHERE status IN ('queued', 'running');`);
-    v1.close();
+    v2.close();
 
     const store = new JobStore({ stateDir });
     await store.initialize();
-    assert.equal(await store.schemaVersion(), 2);
+    assert.equal(await store.schemaVersion(), 3);
     await store.close();
-    assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v1-.*\.sqlite$/.test(name)));
+    assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v2-.*\.sqlite$/.test(name)));
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('rolls back all schema changes when a migration fails after backup', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'yt-transcript-jobs-migration-rollback-'));
+  const databasePath = join(stateDir, 'jobs.sqlite');
+  try {
+    const legacy = new DatabaseSync(databasePath);
+    legacy.exec('CREATE TABLE jobs (legacy TEXT);');
+    legacy.close();
+
+    await assert.rejects(() => new JobStore({ stateDir }).initialize());
+    const check = new DatabaseSync(databasePath);
+    try {
+      assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'job_store_meta'").get(), undefined);
+      assert.deepEqual(check.prepare('PRAGMA table_info(jobs)').all().map((row) => String(row.name)), ['legacy']);
+    } finally {
+      check.close();
+    }
+    assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v0-.*\.sqlite$/.test(name)));
   } finally {
     await rm(stateDir, { recursive: true, force: true });
   }

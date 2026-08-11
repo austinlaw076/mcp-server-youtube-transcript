@@ -41,7 +41,7 @@ type JobRow = {
   updated_at: number;
 };
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TERMINAL_STATUSES = new Set<JobStatus>(['succeeded', 'failed', 'cancelled']);
 const TRANSITIONS: Record<JobStatus, ReadonlySet<JobStatus>> = {
@@ -66,30 +66,24 @@ export class JobStore {
 
   async initialize(): Promise<void> {
     if (this.db) return;
+    const stateDirExisted = existsSync(this.stateDir);
+    if (!stateDirExisted) await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     const databaseExisted = existsSync(this.dbPath);
-    await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    await chmod(this.stateDir, 0o700);
     const db = new DatabaseSync(this.dbPath);
     this.db = db;
     try {
       const version = this.inspectSchemaVersion(db);
       if (version > SCHEMA_VERSION) throw new Error(`Unsupported JobStore schema version: ${version}`);
+      if (databaseExisted && version < SCHEMA_VERSION) await this.backupBeforeMigration(db, version);
       await chmod(this.dbPath, 0o600);
-      db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
-      let currentVersion = version;
-      while (currentVersion < SCHEMA_VERSION) {
-        if (databaseExisted) await this.backupBeforeMigration(db, currentVersion);
-        db.exec('BEGIN EXCLUSIVE;');
-        if (currentVersion === 0) {
-          db.exec('CREATE TABLE IF NOT EXISTS job_store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
-          this.migrateToV1(db);
-        } else if (currentVersion === 1) {
-          this.migrateToV2(db);
-        }
-        db.exec('COMMIT;');
-        currentVersion += 1;
+      await chmod(this.stateDir, 0o700);
+      db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; BEGIN EXCLUSIVE;');
+      if (version < 1) {
+        db.exec('CREATE TABLE IF NOT EXISTS job_store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
+        this.migrateToV1(db);
       }
-      db.exec('BEGIN EXCLUSIVE;');
+      if (version < 2) this.migrateToV2(db);
+      if (version < 3) this.migrateToV3(db);
       this.recoverRunningJobs(db);
       db.exec('COMMIT;');
     } catch (error) {
@@ -121,17 +115,15 @@ export class JobStore {
         db.exec('COMMIT;');
         return this.toJob(active);
       }
+      if (this.findActiveByStatus(db, 'queued')) throw new Error('Job capacity reached');
       const id = randomUUID();
       try {
         db.prepare(`INSERT INTO jobs (
           id, request_key, video_id, language, source, status, result, error, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, 'queued', NULL, NULL, ?, ?)`)
           .run(id, requestKey, input.videoId, input.language, input.source, now, now);
-      } catch (error) {
-        const existing = this.findActive(db, requestKey);
-        if (!existing) throw error;
-        db.exec('COMMIT;');
-        return this.toJob(existing);
+      } catch {
+        throw new Error('Job capacity reached');
       }
       const created = this.getRow(db, id);
       db.exec('COMMIT;');
@@ -166,6 +158,9 @@ export class JobStore {
       if (this.expireTerminal(db, current)) throw new Error(`Job not found: ${id}`);
       if (!TRANSITIONS[current.status].has(status)) {
         throw new Error(`Invalid transition: ${current.status} -> ${status}`);
+      }
+      if (status === 'running' && this.findActiveByStatus(db, 'running')) {
+        throw new Error('Job capacity reached');
       }
       const result = status === 'succeeded' && details.result !== undefined ? JSON.stringify(details.result) : null;
       const error = status === 'succeeded' ? null : (details.error === undefined ? current.error : details.error);
@@ -232,6 +227,21 @@ export class JobStore {
     UPDATE job_store_meta SET value = '2' WHERE key = 'schema_version';`);
   }
 
+  private migrateToV3(db: DatabaseSync): void {
+    db.exec(`UPDATE jobs SET status = 'failed', result = NULL, error = 'superseded during global-capacity migration'
+      WHERE status IN ('queued', 'running') AND EXISTS (
+        SELECT 1 FROM jobs retained
+        WHERE retained.status = jobs.status AND (
+          retained.created_at < jobs.created_at OR
+          (retained.created_at = jobs.created_at AND retained.id < jobs.id)
+        )
+      );
+    DROP INDEX jobs_one_active_slot_per_request;
+    CREATE UNIQUE INDEX jobs_one_global_active_slot_per_status
+      ON jobs(status) WHERE status IN ('queued', 'running');
+    UPDATE job_store_meta SET value = '3' WHERE key = 'schema_version';`);
+  }
+
   private recoverRunningJobs(db: DatabaseSync): void {
     const now = this.now().getTime();
     db.prepare("UPDATE jobs SET status = 'failed', result = NULL, error = 'service restarted', updated_at = ? WHERE status = 'running'")
@@ -270,6 +280,10 @@ export class JobStore {
   private findActive(db: DatabaseSync, requestKey: string): JobRow | undefined {
     return db.prepare("SELECT * FROM jobs WHERE request_key = ? AND status IN ('queued', 'running')")
       .get(requestKey) as JobRow | undefined;
+  }
+
+  private findActiveByStatus(db: DatabaseSync, status: 'queued' | 'running'): JobRow | undefined {
+    return db.prepare('SELECT * FROM jobs WHERE status = ?').get(status) as JobRow | undefined;
   }
 
   private getRow(db: DatabaseSync, id: string): JobRow | undefined {
