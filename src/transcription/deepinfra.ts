@@ -1,0 +1,156 @@
+import { openAsBlob } from 'node:fs';
+import { basename } from 'node:path';
+import {
+  type AudioTranscriptResult,
+  ProviderTerminalError,
+  ProviderUnavailableError,
+  type TimestampedSegment,
+} from './types.js';
+
+const DEEPINFRA_TRANSCRIPT_ENDPOINT = 'https://api.deepinfra.com/v1/audio/transcriptions';
+const DEEPINFRA_WHISPER_MODEL = 'openai/whisper-large-v3';
+const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
+
+type ReadBwsSecret = (secretId: string) => Promise<string>;
+
+export type DeepInfraTranscribeDeps = {
+  env?: NodeJS.ProcessEnv;
+  fetch?: typeof globalThis.fetch;
+  openAudioFile?: (audioFile: string) => Promise<Blob>;
+  readBwsSecret?: ReadBwsSecret;
+  timeoutMs?: number;
+};
+
+async function defaultReadBwsSecret(secretId: string): Promise<string> {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+  const { stdout } = await execFileAsync(
+    process.env.BWS_BIN ?? 'bws',
+    ['secret', 'get', secretId, '--output', 'json'],
+    { timeout: 15_000, maxBuffer: 64 * 1024 }
+  );
+  const secret = JSON.parse(stdout) as { value?: unknown };
+  if (typeof secret.value !== 'string' || !secret.value) {
+    throw new Error('BWS returned no API key');
+  }
+  return secret.value;
+}
+
+export async function defaultGetDeepInfraApiKey(
+  deps: Pick<DeepInfraTranscribeDeps, 'env' | 'readBwsSecret'> = {}
+): Promise<string> {
+  const env = deps.env ?? process.env;
+  if (env.DEEPINFRA_API_KEY) return env.DEEPINFRA_API_KEY;
+
+  const secretId = env.DEEPINFRA_BWS_SECRET_ID;
+  if (!secretId) {
+    throw new ProviderUnavailableError('deepinfra', 'credentials are not configured');
+  }
+
+  try {
+    const apiKey = await (deps.readBwsSecret ?? defaultReadBwsSecret)(secretId);
+    if (!apiKey) throw new Error('BWS returned no API key');
+    return apiKey;
+  } catch {
+    throw new ProviderUnavailableError('deepinfra', 'credentials are unavailable');
+  }
+}
+
+function classifyHttpFailure(status: number): never {
+  if (status === 429) {
+    throw new ProviderUnavailableError('deepinfra', 'rate limited');
+  }
+  if (status >= 500) {
+    throw new ProviderUnavailableError('deepinfra', 'service unavailable');
+  }
+  if (status === 401 || status === 403) {
+    throw new ProviderTerminalError('deepinfra', 'authentication failed');
+  }
+  throw new ProviderTerminalError('deepinfra', 'request was rejected');
+}
+
+function parseSegments(value: unknown): TimestampedSegment[] {
+  if (!Array.isArray(value)) {
+    throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
+  }
+
+  return value.map((segment) => {
+    if (
+      !segment ||
+      typeof segment !== 'object' ||
+      typeof (segment as { start?: unknown }).start !== 'number' ||
+      typeof (segment as { end?: unknown }).end !== 'number' ||
+      typeof (segment as { text?: unknown }).text !== 'string'
+    ) {
+      throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
+    }
+    return {
+      start: (segment as { start: number }).start,
+      end: (segment as { end: number }).end,
+      text: (segment as { text: string }).text,
+    };
+  });
+}
+
+export async function transcribeWithDeepInfra(
+  audioFile: string,
+  language: string | undefined,
+  signal?: AbortSignal,
+  deps: DeepInfraTranscribeDeps = {}
+): Promise<AudioTranscriptResult> {
+  const apiKey = await defaultGetDeepInfraApiKey(deps);
+  let audio: Blob;
+  try {
+    audio = await (deps.openAudioFile ?? ((file) => openAsBlob(file, { type: 'audio/mpeg' })))(audioFile);
+  } catch {
+    throw new ProviderTerminalError('deepinfra', 'audio input could not be read');
+  }
+
+  const timeoutSignal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const form = new FormData();
+  form.append('file', audio, basename(audioFile));
+  form.append('model', DEEPINFRA_WHISPER_MODEL);
+  form.append('response_format', 'verbose_json');
+  form.append('timestamp_granularities[]', 'segment');
+  if (language) form.append('language', language);
+
+  try {
+    const response = await (deps.fetch ?? globalThis.fetch)(DEEPINFRA_TRANSCRIPT_ENDPOINT, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: requestSignal,
+    });
+    if (!response.ok) classifyHttpFailure(response.status);
+
+    const payload = (await response.json()) as {
+      text?: unknown;
+      language?: unknown;
+      segments?: unknown;
+    };
+    if (typeof payload.text !== 'string' || !payload.text.trim()) {
+      throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
+    }
+
+    return {
+      text: payload.text,
+      language: typeof payload.language === 'string' && payload.language ? payload.language : language ?? 'unknown',
+      language_probability: null,
+      model: DEEPINFRA_WHISPER_MODEL,
+      engine: 'deepinfra-whisper',
+      source: 'deepinfra_whisper',
+      segments: parseSegments(payload.segments),
+    };
+  } catch (error) {
+    if (error instanceof ProviderUnavailableError || error instanceof ProviderTerminalError) throw error;
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted', 'AbortError');
+    }
+    if (requestSignal.aborted) {
+      throw new ProviderUnavailableError('deepinfra', 'request timed out');
+    }
+    throw new ProviderUnavailableError('deepinfra', 'network unavailable');
+  }
+}

@@ -37,6 +37,26 @@ export class ProviderUnavailableError extends Error {
   }
 }
 
+/** Typed signal that an audio transcription provider rejected a terminal request. */
+export class ProviderTerminalError extends Error {
+  readonly code = 'provider_terminal' as const;
+  readonly retryable = false as const;
+
+  constructor(
+    readonly provider: string,
+    readonly reason: string
+  ) {
+    super(`${provider} transcription provider failed: ${reason}`);
+    this.name = 'ProviderTerminalError';
+  }
+}
+
+export type TimestampedSegment = {
+  start: number;
+  end: number;
+  text: string;
+};
+
 export type TranscriptResult = {
   text: string;
   source: ActualSource;
@@ -53,6 +73,7 @@ export type TranscriptResult = {
 
 export type AudioTranscriptResult = Omit<TranscriptResult, 'source' | 'applied_options'> & {
   source?: ActualSource;
+  segments?: TimestampedSegment[];
 };
 
 export type AudioTranscriber = (
