@@ -10,25 +10,39 @@ import {
 const DEEPINFRA_TRANSCRIPT_ENDPOINT = 'https://api.deepinfra.com/v1/audio/transcriptions';
 const DEEPINFRA_WHISPER_MODEL = 'openai/whisper-large-v3';
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
+const TRUSTED_BWS_COMMAND = '/home/austin/.hermes/bin/bws';
+const BWS_OPTIONS = { timeout: 15_000, maxBuffer: 64 * 1024 };
 
-type ReadBwsSecret = (secretId: string) => Promise<string>;
+type RunBws = (
+  command: string,
+  args: string[],
+  options: typeof BWS_OPTIONS
+) => Promise<{ stdout: string }>;
 
 export type DeepInfraTranscribeDeps = {
   env?: NodeJS.ProcessEnv;
   fetch?: typeof globalThis.fetch;
   openAudioFile?: (audioFile: string) => Promise<Blob>;
-  readBwsSecret?: ReadBwsSecret;
+  runBws?: RunBws;
   timeoutMs?: number;
 };
 
-async function defaultReadBwsSecret(secretId: string): Promise<string> {
+async function defaultRunBws(
+  command: string,
+  args: string[],
+  options: typeof BWS_OPTIONS
+): Promise<{ stdout: string }> {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
   const execFileAsync = promisify(execFile);
-  const { stdout } = await execFileAsync(
-    process.env.BWS_BIN ?? 'bws',
+  return execFileAsync(command, args, options);
+}
+
+async function defaultReadBwsSecret(secretId: string, runBws: RunBws): Promise<string> {
+  const { stdout } = await runBws(
+    TRUSTED_BWS_COMMAND,
     ['secret', 'get', secretId, '--output', 'json'],
-    { timeout: 15_000, maxBuffer: 64 * 1024 }
+    BWS_OPTIONS
   );
   const secret = JSON.parse(stdout) as { value?: unknown };
   if (typeof secret.value !== 'string' || !secret.value) {
@@ -38,7 +52,7 @@ async function defaultReadBwsSecret(secretId: string): Promise<string> {
 }
 
 export async function defaultGetDeepInfraApiKey(
-  deps: Pick<DeepInfraTranscribeDeps, 'env' | 'readBwsSecret'> = {}
+  deps: Pick<DeepInfraTranscribeDeps, 'env' | 'runBws'> = {}
 ): Promise<string> {
   const env = deps.env ?? process.env;
   if (env.DEEPINFRA_API_KEY) return env.DEEPINFRA_API_KEY;
@@ -49,7 +63,7 @@ export async function defaultGetDeepInfraApiKey(
   }
 
   try {
-    const apiKey = await (deps.readBwsSecret ?? defaultReadBwsSecret)(secretId);
+    const apiKey = await defaultReadBwsSecret(secretId, deps.runBws ?? defaultRunBws);
     if (!apiKey) throw new Error('BWS returned no API key');
     return apiKey;
   } catch {
@@ -81,7 +95,11 @@ function parseSegments(value: unknown): TimestampedSegment[] {
       typeof segment !== 'object' ||
       typeof (segment as { start?: unknown }).start !== 'number' ||
       typeof (segment as { end?: unknown }).end !== 'number' ||
-      typeof (segment as { text?: unknown }).text !== 'string'
+      typeof (segment as { text?: unknown }).text !== 'string' ||
+      !Number.isFinite((segment as { start: number }).start) ||
+      !Number.isFinite((segment as { end: number }).end) ||
+      (segment as { start: number }).start < 0 ||
+      (segment as { end: number }).end < (segment as { start: number }).start
     ) {
       throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
     }
@@ -125,11 +143,12 @@ export async function transcribeWithDeepInfra(
     });
     if (!response.ok) classifyHttpFailure(response.status);
 
-    const payload = (await response.json()) as {
-      text?: unknown;
-      language?: unknown;
-      segments?: unknown;
-    };
+    let payload: { text?: unknown; language?: unknown; segments?: unknown };
+    try {
+      payload = (await response.json()) as typeof payload;
+    } catch {
+      throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
+    }
     if (typeof payload.text !== 'string' || !payload.text.trim()) {
       throw new ProviderTerminalError('deepinfra', 'invalid transcription response');
     }

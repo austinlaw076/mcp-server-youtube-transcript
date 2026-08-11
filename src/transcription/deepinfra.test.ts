@@ -58,30 +58,34 @@ describe('DeepInfra transcription adapter', () => {
   });
 
   it('uses an API key directly without invoking BWS', async () => {
-    const readBwsSecret = vi.fn();
+    const runBws = vi.fn();
 
     await transcribeWithDeepInfra('/tmp/audio.mp3', undefined, undefined, {
       env: { DEEPINFRA_API_KEY: 'test-api-key', DEEPINFRA_BWS_SECRET_ID: 'unused-id' },
       fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(successResponse()),
       openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
-      readBwsSecret,
+      runBws,
     });
 
-    expect(readBwsSecret).not.toHaveBeenCalled();
+    expect(runBws).not.toHaveBeenCalled();
   });
 
-  it('retrieves a BWS key by secret ID without exposing the returned value', async () => {
-    const readBwsSecret = vi.fn(async () => 'test-only-bws-key');
+  it('reads a BWS secret only through the trusted absolute command', async () => {
+    const runBws = vi.fn(async () => ({ stdout: JSON.stringify({ value: 'test-only-bws-key' }) }));
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(successResponse());
 
     await transcribeWithDeepInfra('/tmp/audio.mp3', undefined, undefined, {
       env: { DEEPINFRA_BWS_SECRET_ID: 'deepinfra-secret-id' },
       fetch,
       openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
-      readBwsSecret,
+      runBws,
     });
 
-    expect(readBwsSecret).toHaveBeenCalledExactlyOnceWith('deepinfra-secret-id');
+    expect(runBws).toHaveBeenCalledExactlyOnceWith(
+      '/home/austin/.hermes/bin/bws',
+      ['secret', 'get', 'deepinfra-secret-id', '--output', 'json'],
+      { timeout: 15_000, maxBuffer: 64 * 1024 }
+    );
     expect(new Headers(fetch.mock.calls[0]![1]?.headers).get('authorization')).toBe(
       'Bearer test-only-bws-key'
     );
@@ -126,6 +130,47 @@ describe('DeepInfra transcription adapter', () => {
       reason: 'authentication failed',
       retryable: false,
       message: 'deepinfra transcription provider failed: authentication failed',
+    } satisfies Partial<ProviderTerminalError>);
+  });
+
+  it('classifies invalid successful JSON as a sanitized terminal provider failure', async () => {
+    await expect(
+      transcribeWithDeepInfra('/private/jobs/123/audio.mp3', undefined, undefined, {
+        env: { DEEPINFRA_API_KEY: 'test-api-key' },
+        fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response('{not-json', { status: 200 })),
+        openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
+      })
+    ).rejects.toMatchObject({
+      name: 'ProviderTerminalError',
+      code: 'provider_terminal',
+      provider: 'deepinfra',
+      reason: 'invalid transcription response',
+      retryable: false,
+    } satisfies Partial<ProviderTerminalError>);
+  });
+
+  it.each([
+    { start: -1, end: 1, text: 'negative start' },
+    { start: 2, end: 1, text: 'backwards range' },
+    { start: Number.POSITIVE_INFINITY, end: 1, text: 'infinite start' },
+  ])('rejects invalid segment timestamps: %o', async (segment) => {
+    const response = {
+      ok: true,
+      json: async () => ({ text: 'transcript', segments: [segment] }),
+    } as Response;
+
+    await expect(
+      transcribeWithDeepInfra('/private/jobs/123/audio.mp3', undefined, undefined, {
+        env: { DEEPINFRA_API_KEY: 'test-api-key' },
+        fetch: vi.fn<typeof globalThis.fetch>().mockResolvedValue(response),
+        openAudioFile: async () => new Blob(['audio'], { type: 'audio/mpeg' }),
+      })
+    ).rejects.toMatchObject({
+      name: 'ProviderTerminalError',
+      code: 'provider_terminal',
+      provider: 'deepinfra',
+      reason: 'invalid transcription response',
+      retryable: false,
     } satisfies Partial<ProviderTerminalError>);
   });
 
