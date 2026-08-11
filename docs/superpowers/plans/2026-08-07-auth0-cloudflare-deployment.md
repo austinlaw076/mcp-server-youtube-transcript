@@ -55,16 +55,7 @@ issuer/authorization tests. Record redacted evidence for verified allowlisted,
 non-allowlisted, missing-email, and unverified-email cases. This is not the
 ChatGPT CIMD discovery gate, because ChatGPT needs the later reachable endpoint.
 
-- [ ] **Step 4: Use DCR only under separate approval, if CIMD cannot pass**
-
-DCR is a fallback only after explicit approval. Before enabling it, record the
-DCR ACL, permitted domain-level connection, third-party-client grant, audience,
-scopes, and exact ChatGPT callback URL. It must use the same later controlled
-reachable `https://youtube.openvm067.space/mcp` endpoint as CIMD. Then prove
-live token issuance and MCP allowlist acceptance/denial tests under the same
-immediate-ingress-rollback rule; otherwise stop the rollout.
-
-- [ ] **Step 5: Write the fail-closed allowlist Action**
+- [ ] **Step 4: Write the fail-closed allowlist Action**
 
 Require `MCP_ALLOWED_EMAILS` to be a strictly parsed serialized JSON array of
 strings. Trim and lowercase entries into an exact set; deny invalid JSON, empty
@@ -74,11 +65,11 @@ addresses, and set access-token claim
 `https://youtube.openvm067.space/mcp_allowed` to boolean true only after all
 checks pass.
 
-- [ ] **Step 6: Deploy Action and attach it to Post Login**
+- [ ] **Step 5: Deploy Action and attach it to Post Login**
 
 Use Auth0 CLI/deploy tooling after interactive administrator login. Export and diff tenant configuration to prove only the dedicated tenant changed.
 
-- [ ] **Step 7: Verify fail-closed behavior with controlled accounts and secrets**
+- [ ] **Step 6: Verify fail-closed behavior with controlled accounts and secrets**
 
 An allowlisted verified email receives the required audience/claims/scopes; a
 non-allowlisted, missing-email, and unverified-email case are denied before
@@ -86,7 +77,7 @@ token issuance. Exercise invalid JSON, empty, invalid-entry, and duplicate
 normalized allowlists in a controlled Action test. Decode headers/claims only,
 never print full tokens or email addresses.
 
-- [ ] **Step 8: Commit declarative non-secret configuration**
+- [ ] **Step 7: Commit declarative non-secret configuration**
 
 Commit as `ops: define dedicated auth0 mcp tenant`.
 
@@ -190,7 +181,8 @@ Run `cloudflared tunnel ingress validate` and `cloudflared tunnel ingress rule h
 Use `cloudflared tunnel route dns 7d08d601-1280-4b95-b03b-00b4ed9e18b6 youtube.openvm067.space`. Verify DNS resolves to the tunnel route without exposing the origin IP.
 
 
-- [ ] **Step 6: Create only the controlled reachable route and verify all routes**
+
+- [ ] **Step 6: Arm the 15-minute rollback watchdog, then create the controlled route**
 
 Restart the existing system-level `cloudflared.service` only after offline
 validation. Prove service state, effective loaded-config checksum, replacement
@@ -198,8 +190,13 @@ container identity/log readiness, new public discovery/401 behavior, ingress
 rule selection, and each pre-existing hostname's expected status. Permit this
 route only after the Remote MCP has passed `/healthz` and `/readyz` and a local
 unauthenticated `/mcp` request has proved fail-closed 401 behavior. Treat the
-route as short-lived or immediately controlled for the next ChatGPT gate: only
-protected-resource metadata and the 401 challenge are anonymous, and no
+route as a deterministic maximum 15-minute window for the next ChatGPT gate.
+Before enabling ingress, the designated operator must remain present and arm an
+independent one-shot systemd rollback watchdog using the exact zstd-backed
+Cloudflare ingress snapshot. Unless explicitly disarmed after recorded success,
+the watchdog must restore that exact snapshot, reload and verify
+`cloudflared.service`, and prove the public endpoint fails closed. Only
+protected-resource metadata and the 401 challenge are anonymous; no
 unauthenticated MCP call may succeed.
 
 - [ ] **Step 7: Commit the non-secret snippet**
@@ -255,7 +252,20 @@ the failure and rollback evidence; do not leave a prolonged public
 unauthenticated route. Apply the same rule to the separately approved DCR flow
 on this exact endpoint.
 
-- [ ] **Step 8: Write the evidence report and commit**
+- [ ] **Step 8: Consider the separately approved DCR branch only after CIMD rollback**
+
+Only if CIMD discovery itself fails, first complete Step 7 and verify the first
+controlled route is rolled back and publicly fail-closed. Then, and only after a
+new explicit approval, record the DCR ACL, permitted domain-level connection,
+third-party-client grant, audience, scopes, and callback prerequisites. Re-arm a
+new independent one-shot watchdog and open a new maximum 15-minute controlled
+window on the same `https://youtube.openvm067.space/mcp` endpoint with the
+operator present. Run DCR token and allowlist tests; any failure triggers the
+same immediate manual rollback, while ChatGPT unavailability, abandonment, or
+missing explicit success by 15 minutes leaves the watchdog to restore the exact
+zstd snapshot, reload/verify `cloudflared.service`, and prove public fail-closed.
+
+- [ ] **Step 9: Write the evidence report and commit**
 
 Include timestamps, HTTP status, tool names, source metadata, service state, and redacted request IDs. Commit as `docs: record chatgpt remote mcp e2e evidence`.
 

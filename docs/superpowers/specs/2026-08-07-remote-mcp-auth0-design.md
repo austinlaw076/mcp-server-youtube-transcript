@@ -112,19 +112,29 @@ with PKCE S256. The compatibility gate has a deliberately staged sequence:
 1. Before any public route, validate the Auth0-only tenant configuration, PKCE
    metadata, and fail-closed allowlist with local issuer/authorization tests.
 2. Only after the zstd configuration backup, loopback health proof, and proof
-   that every unauthenticated `/mcp` request fails closed, create a short-lived
-   or immediately controlled production Cloudflare route.
+   that every unauthenticated `/mcp` request fails closed, have the designated
+   operator arm an independent one-shot systemd rollback watchdog, remain
+   present, and create one controlled production Cloudflare route with a hard
+   maximum 15-minute exposure window. If no explicit success disarm occurs, the
+   watchdog restores the exact zstd-backed ingress snapshot and reloads and
+   verifies `cloudflared.service`.
 3. Run live ChatGPT CIMD/PKCE discovery, authorization, callback, token
    exchange, and tool tests at `https://youtube.openvm067.space/mcp`.
-4. On any discovery, OAuth, or tool-test failure, immediately remove or restore
-   ingress and prove the public endpoint fails closed.
+4. On any discovery, OAuth, or tool-test failure, the present operator
+   immediately removes or restores ingress and proves the public endpoint fails
+   closed. If ChatGPT is unavailable, the attempt is abandoned, or explicit
+   success is not recorded within 15 minutes, the watchdog performs that
+   rollback and the same public fail-closed proof follows.
 
-Dynamic Client Registration (DCR) is not an automatic alternative: it may be
-used only after separate approval and an explicit record of the DCR ACL,
-permitted domain-level connection, third-party-client grant, audience, and
-scopes. DCR must use the same controlled reachable
-`https://youtube.openvm067.space/mcp` endpoint, followed by live token and MCP
-allowlist tests under the same immediate-rollback rule.
+Dynamic Client Registration (DCR) is an explicit separately-approved branch,
+not a CIMD prerequisite. It can begin only after CIMD discovery has failed, the
+first controlled route has been rolled back, and public fail-closed status has
+been verified. Only then may DCR ACL, permitted domain-level connection,
+third-party-client grant, audience, scopes, and callback prerequisites be
+prepared and separately approved. That approval may authorize a new controlled
+15-minute window on the same `https://youtube.openvm067.space/mcp` endpoint,
+with a newly armed watchdog, a present operator, live token/allowlist tests, and
+the same immediate/manual-or-watchdog rollback rule.
 
 The Remote MCP server will expose protected-resource metadata at:
 
@@ -236,9 +246,14 @@ required live-healthy condition for this rollout.
 
 The controlled public route exposes only protected-resource metadata and the
 standards-compliant 401 challenge before authentication; it must never create a
-period in which unauthenticated MCP calls are accepted. Any failed ChatGPT
-discovery, OAuth, or tool canary triggers immediate ingress removal or backup
-restore followed by a public fail-closed probe.
+period in which unauthenticated MCP calls are accepted. Each route window has a
+hard maximum of 15 minutes, a designated operator continuously present, and an
+independent one-shot systemd rollback watchdog armed before ingress is enabled.
+Absent an explicit success disarm, the watchdog restores the exact zstd-backed
+Cloudflare ingress snapshot, reloads and verifies `cloudflared.service`, and
+requires a public fail-closed probe. Any failed ChatGPT discovery, OAuth, or
+tool canary triggers immediate manual ingress removal or backup restore followed
+by that same proof.
 
 ## Error Handling
 
@@ -262,9 +277,10 @@ The deployment is complete only when all checks pass:
 2. Before public routing, local issuer/authorization tests prove Auth0 PKCE
    metadata and the fail-closed allowlist; an account outside the allowlist
    cannot complete authorization.
-3. The short-lived or immediately controlled Cloudflare route is created only
-   after its zstd backup, loaded-config/container proof, local health proof, and
-   unauthenticated `/mcp` 401 proof.
+3. The route is created only after its zstd backup, loaded-config/container
+   proof, local health proof, unauthenticated `/mcp` 401 proof, and an
+   independent one-shot systemd watchdog is armed. The designated operator stays
+   present and the window lasts no more than 15 minutes.
 4. An allowlisted account can link from ChatGPT at the reachable production
    endpoint and discover all three tools.
 5. ChatGPT completes a public round trip through `get_video_info`.
@@ -283,9 +299,14 @@ The deployment is complete only when all checks pass:
     `list_tools`; its unresolved upstream organization-context issue is recorded
     but is not a required live-healthy condition.
 13. Any failed ChatGPT discovery, OAuth, or tool test immediately removes or
-    restores ingress and proves public `/mcp` fails closed; successful canaries
-    retain no prolonged unauthenticated MCP access window.
-14. Cloudflare rollback restore is drilled from the zstd backup against the
+    restores ingress and proves public `/mcp` fails closed. If ChatGPT is
+    unavailable, abandoned, or lacks explicit success within 15 minutes, the
+    armed watchdog restores the exact zstd snapshot, reloads/verifies
+    `cloudflared.service`, and the same proof is recorded.
+14. DCR is considered only after CIMD discovery has failed and the first route
+    rollback is verified closed; a new approval and separately armed 15-minute
+    window on the same endpoint are required.
+15. Cloudflare rollback restore is drilled from the zstd backup against the
     exact route, with all existing hostname regressions rechecked.
 
 Local unit and integration tests are necessary but do not constitute completion
@@ -295,8 +316,9 @@ without a real ChatGPT OAuth link and tool-call round trip.
 
 - **Auth0 incompatibility:** Prove tenant-only PKCE metadata and allowlist
   behavior before routing, then run the live CIMD/PKCE gate only through the
-  controlled reachable production endpoint. DCR is a separately approved,
-  fully recorded fallback on that same endpoint with live token and allowlist
+  controlled reachable production endpoint. DCR follows only a failed and
+  rolled-back CIMD attempt, requires new approval and its own 15-minute
+  watchdog-guarded window on that same endpoint, with live token and allowlist
   evidence.
 - **Public quota abuse:** Enforce allowlist, claim, scopes, rate limits, and
   separate concurrency gates.
