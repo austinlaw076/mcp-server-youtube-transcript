@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 
 import { JobStore, type CreateJobInput, type JobStoreOptions } from './store.js';
 
@@ -33,30 +34,33 @@ test('creates UUIDv4 jobs and persists schema metadata', async () => {
     const job = await store.create(input());
     assert.match(job.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     assert.equal(job.status, 'queued');
-    assert.equal(await store.schemaVersion(), 1);
+    assert.equal(await store.schemaVersion(), 2);
   });
 });
 
-test('deduplicates active jobs atomically while retaining terminal history', async () => {
-  await withStore(async (store) => {
+test('deduplicates equivalent active queued or running jobs atomically', async () => {
+  await withStore(async (store, stateDir) => {
     const jobs = await Promise.all(Array.from({ length: 12 }, () => store.create(input())));
     assert.equal(new Set(jobs.map((job) => job.id)).size, 1);
 
     await store.transition(jobs[0].id, 'running');
-    await store.transition(jobs[0].id, 'succeeded', { result: { source: 'whisper' } });
-    const next = await store.create(input());
-    assert.notEqual(next.id, jobs[0].id);
+    assert.equal((await store.create(input())).id, jobs[0].id);
+    const database = new DatabaseSync(join(stateDir, 'jobs.sqlite'));
+    try {
+      const index = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'jobs_one_active_slot_per_request'")
+        .get() as { sql: string };
+      assert.match(index.sql, /UNIQUE INDEX[\s\S]*ON jobs\(request_key\) WHERE status IN \('queued', 'running'\)/);
+    } finally {
+      database.close();
+    }
   });
 });
 
-test('allows at most one running and one queued active job for a request key', async () => {
+test('allows at most one active running-or-queued job for a request key', async () => {
   await withStore(async (store) => {
     const first = await store.create(input());
     await store.transition(first.id, 'running');
-    const second = await store.create(input());
-    assert.equal(second.status, 'queued');
-    assert.notEqual(second.id, first.id);
-    assert.equal((await store.create(input())).id, second.id);
+    assert.equal((await store.create(input())).id, first.id);
   });
 });
 
@@ -87,6 +91,33 @@ test('enforces valid transitions and preserves terminal jobs', async () => {
   });
 });
 
+test('persists and returns results only for completed jobs, clearing partial results on failure or cancellation', async () => {
+  await withStore(async (store, stateDir) => {
+    const failed = await store.create(input());
+    await store.transition(failed.id, 'running');
+    const failedJob = await store.transition(failed.id, 'failed', { result: { partial: true } });
+    assert.equal(failedJob.result, undefined);
+
+    const database = new DatabaseSync(join(stateDir, 'jobs.sqlite'));
+    try {
+      const row = database.prepare('SELECT result FROM jobs WHERE id = ?').get(failed.id) as { result: string | null };
+      assert.equal(row.result, null);
+    } finally {
+      database.close();
+    }
+
+    const cancelled = await store.create(input({ videoId: 'cancelled-video' }));
+    await store.transition(cancelled.id, 'running');
+    const cancelledJob = await store.cancel(cancelled.id);
+    assert.equal(cancelledJob.result, undefined);
+
+    const completed = await store.create(input({ videoId: 'completed-video' }));
+    await store.transition(completed.id, 'running');
+    const succeeded = await store.transition(completed.id, 'succeeded', { result: { transcript: 'complete' } });
+    assert.deepEqual(succeeded.result, { transcript: 'complete' });
+  });
+});
+
 test('expires terminal jobs after 24 hours but retains active jobs', async () => {
   let now = Date.now();
   await withStore(async (store) => {
@@ -102,7 +133,20 @@ test('expires terminal jobs after 24 hours but retains active jobs', async () =>
   }, { now: () => new Date(now) });
 });
 
-test('recovers interrupted running jobs to queued at initialization', async () => {
+test('expires terminal jobs before cancel or transition can return them', async () => {
+  let now = Date.now();
+  await withStore(async (store) => {
+    const completed = await store.create(input());
+    await store.transition(completed.id, 'running');
+    await store.transition(completed.id, 'succeeded', { result: { transcript: 'expired' } });
+    now += 24 * 60 * 60 * 1000;
+    await assert.rejects(() => store.cancel(completed.id), /Job not found/);
+    await assert.rejects(() => store.transition(completed.id, 'cancelled'), /Job not found/);
+    assert.equal(await store.get(completed.id), undefined);
+  }, { now: () => new Date(now) });
+});
+
+test('recovers every interrupted running job as retryable failed without internal details', async () => {
   await withStore(async (store, stateDir) => {
     const job = await store.create(input());
     await store.transition(job.id, 'running');
@@ -111,9 +155,84 @@ test('recovers interrupted running jobs to queued at initialization', async () =
     const recovered = new JobStore({ stateDir });
     try {
       await recovered.initialize();
-      assert.equal((await recovered.get(job.id))?.status, 'queued');
+      const recoveredJob = await recovered.get(job.id);
+      assert.equal(recoveredJob?.status, 'failed');
+      assert.equal(recoveredJob?.error, 'service restarted');
+      assert.doesNotMatch(recoveredJob?.error ?? '', /process|restart; a queued replacement/i);
     } finally {
       await recovered.close();
     }
   });
+});
+
+test('backs up legacy databases before migration and rejects future schemas without mutation', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'yt-transcript-jobs-migration-'));
+  const databasePath = join(stateDir, 'jobs.sqlite');
+  try {
+    const legacy = new DatabaseSync(databasePath);
+    legacy.exec('CREATE TABLE legacy_data (value TEXT); INSERT INTO legacy_data VALUES (\'preserve\');');
+    legacy.close();
+
+    const store = new JobStore({ stateDir });
+    await store.initialize();
+    await store.close();
+    assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v0-.*\.sqlite$/.test(name)));
+    assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v1-.*\.sqlite$/.test(name)));
+
+    const future = new DatabaseSync(databasePath);
+    future.exec("UPDATE job_store_meta SET value = '999' WHERE key = 'schema_version';");
+    future.close();
+    const before = await readFile(databasePath);
+    const beforeFiles = await readdir(stateDir);
+    await assert.rejects(() => new JobStore({ stateDir }).initialize(), /Unsupported JobStore schema version: 999/);
+    assert.deepEqual(await readFile(databasePath), before);
+    assert.deepEqual(await readdir(stateDir), beforeFiles);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('migrates v1 active-job indexes with a timestamped v1 backup', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'yt-transcript-jobs-v1-migration-'));
+  const databasePath = join(stateDir, 'jobs.sqlite');
+  try {
+    const v1 = new DatabaseSync(databasePath);
+    v1.exec(`CREATE TABLE job_store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO job_store_meta (key, value) VALUES ('schema_version', '1');
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY, request_key TEXT NOT NULL, video_id TEXT NOT NULL, language TEXT NOT NULL,
+        source TEXT NOT NULL, status TEXT NOT NULL, result TEXT, error TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX jobs_one_active_slot_per_request
+        ON jobs(request_key, status) WHERE status IN ('queued', 'running');`);
+    v1.close();
+
+    const store = new JobStore({ stateDir });
+    await store.initialize();
+    assert.equal(await store.schemaVersion(), 2);
+    await store.close();
+    assert.ok((await readdir(stateDir)).some((name) => /^jobs\.sqlite\.pre-migration-v1-.*\.sqlite$/.test(name)));
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('repairs private state directory and database permissions under a permissive umask', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'yt-transcript-jobs-permissions-'));
+  const databasePath = join(stateDir, 'jobs.sqlite');
+  try {
+    await chmod(stateDir, 0o775);
+    const database = new DatabaseSync(databasePath);
+    database.close();
+    await chmod(databasePath, 0o664);
+
+    const store = new JobStore({ stateDir });
+    await store.initialize();
+    await store.close();
+    assert.equal((await stat(stateDir)).mode & 0o777, 0o700);
+    assert.equal((await stat(databasePath)).mode & 0o777, 0o600);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
 });
