@@ -36,6 +36,16 @@ describe('audio chunk splitting', () => {
     ]);
   });
 
+  it('covers an exact 7,200-second input through the final second', () => {
+    const chunks = planAudioChunks(7_200);
+
+    expect(chunks.at(-1)).toEqual({ startSeconds: 7_182, endSeconds: 7_200 });
+    expect(chunks[0]?.startSeconds).toBe(0);
+    expect(chunks.every((chunk, index) => (
+      index === 0 || chunk.startSeconds <= chunks[index - 1]!.endSeconds
+    ))).toBe(true);
+  });
+
   it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
     'rejects an invalid duration of %s seconds',
     (durationSeconds) => {

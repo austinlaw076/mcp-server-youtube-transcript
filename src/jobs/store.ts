@@ -74,9 +74,9 @@ export class JobStore {
     try {
       const version = this.inspectSchemaVersion(db);
       if (version > SCHEMA_VERSION) throw new Error(`Unsupported JobStore schema version: ${version}`);
-      if (databaseExisted && version < SCHEMA_VERSION) await this.backupBeforeMigration(db, version);
-      await chmod(this.dbPath, 0o600);
       await chmod(this.stateDir, 0o700);
+      await chmod(this.dbPath, 0o600);
+      if (databaseExisted && version < SCHEMA_VERSION) await this.backupBeforeMigration(db, version);
       db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; BEGIN EXCLUSIVE;');
       if (version < 1) {
         db.exec('CREATE TABLE IF NOT EXISTS job_store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);');

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 
 import { JobStore, type CreateJobInput, type JobStoreOptions } from './store.js';
@@ -281,6 +281,44 @@ test('repairs private state directory and database permissions under a permissiv
     assert.equal((await stat(stateDir)).mode & 0o777, 0o700);
     assert.equal((await stat(databasePath)).mode & 0o777, 0o600);
   } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('hardens compatible state and database permissions before creating a migration backup', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'yt-transcript-jobs-private-backup-'));
+  const databasePath = join(stateDir, 'jobs.sqlite');
+  const prototype = JobStore.prototype as unknown as {
+    backupBeforeMigration(database: DatabaseSync, version: number): Promise<void>;
+  };
+  const original = prototype.backupBeforeMigration;
+  const observedModes: number[][] = [];
+  try {
+    const legacy = new DatabaseSync(databasePath);
+    legacy.exec('CREATE TABLE legacy_data (value TEXT);');
+    legacy.close();
+    await chmod(stateDir, 0o775);
+    await chmod(databasePath, 0o664);
+
+    const backup = vi.spyOn(prototype, 'backupBeforeMigration').mockImplementation(async function (
+      this: JobStore,
+      database,
+      version,
+    ) {
+      observedModes.push([
+        (await stat(stateDir)).mode & 0o777,
+        (await stat(databasePath)).mode & 0o777,
+      ]);
+      await original.call(this, database, version);
+    });
+    const store = new JobStore({ stateDir });
+    await store.initialize();
+    await store.close();
+    backup.mockRestore();
+
+    assert.deepEqual(observedModes, [[0o700, 0o600]]);
+  } finally {
+    vi.restoreAllMocks();
     await rm(stateDir, { recursive: true, force: true });
   }
 });
