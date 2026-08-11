@@ -5,6 +5,14 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { AdChapter, CaptionTrack, getSubtitles } from '../youtube-fetcher.js';
 import { analyzeVideo, AnalyzeOptions, AnalyzeResult, PegasusModel } from '../twelvelabs-analyzer.js';
+import { getVideoInfo, VideoInfo } from '../video/metadata.js';
+import { resolveAnalysisInput } from '../video/input.js';
+import { transcribe } from '../transcription/pipeline.js';
+import {
+  SourceMode,
+  SubtitleUnavailableError,
+  TranscriptResult,
+} from '../transcription/types.js';
 
 interface TranscriptLine {
   text: string;
@@ -22,28 +30,26 @@ export type ToolCallContext = {
 export type ToolDependencies = {
   getSubtitles?: typeof getSubtitles;
   analyzeVideo?: (options: AnalyzeOptions) => Promise<AnalyzeResult>;
+  getVideoInfo?: (url: string) => Promise<VideoInfo>;
+  resolveAnalysisInput?: typeof resolveAnalysisInput;
+  transcribe?: typeof transcribe;
 };
 
 export class YouTubeTranscriptExtractor {
   constructor(private readonly deps: ToolDependencies = {}) {}
 
-  /**
-   * Extracts YouTube video ID from various URL formats or direct ID input
-   */
   extractYoutubeId(input: string): string {
     if (!input) {
       throw new McpError(ErrorCode.InvalidParams, 'YouTube URL or ID is required');
     }
 
-    // Handle URL formats
     try {
       const url = new URL(input);
       if (url.hostname === 'youtu.be') {
         return url.pathname.slice(1);
       } else if (url.hostname.includes('youtube.com')) {
-        // Handle Shorts URLs: /shorts/{id}
         if (url.pathname.startsWith('/shorts/')) {
-          const id = url.pathname.slice(8); // Remove '/shorts/'
+          const id = url.pathname.slice(8);
           if (!id) {
             throw new McpError(
               ErrorCode.InvalidParams,
@@ -52,7 +58,6 @@ export class YouTubeTranscriptExtractor {
           }
           return id;
         }
-        // Handle regular watch URLs: /watch?v={id}
         const videoId = url.searchParams.get('v');
         if (!videoId) {
           throw new McpError(ErrorCode.InvalidParams, `Invalid YouTube URL: ${input}`);
@@ -60,7 +65,6 @@ export class YouTubeTranscriptExtractor {
         return videoId;
       }
     } catch (error) {
-      // Not a URL, check if it's a direct video ID (10-11 URL-safe Base64 chars, may start with -)
       if (!/^-?[a-zA-Z0-9_-]{10,11}$/.test(input)) {
         throw new McpError(ErrorCode.InvalidParams, `Invalid YouTube video ID: ${input}`);
       }
@@ -70,10 +74,30 @@ export class YouTubeTranscriptExtractor {
     throw new McpError(ErrorCode.InvalidParams, `Could not extract video ID from: ${input}`);
   }
 
-  /**
-   * Retrieves transcript for a given video ID and language
-   */
-  async getTranscript(
+  formatTranscript(transcript: TranscriptLine[], includeTimestamps: boolean): string {
+    if (includeTimestamps) {
+      return transcript
+        .map((line) => {
+          const totalSeconds = Math.floor(line.start);
+          const hours = Math.floor(totalSeconds / 3600);
+          const mins = Math.floor((totalSeconds % 3600) / 60);
+          const secs = totalSeconds % 60;
+          const timestamp =
+            hours > 0
+              ? `[${hours}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}]`
+              : `[${mins}:${secs.toString().padStart(2, '0')}]`;
+          return `${timestamp} ${line.text.trim()}`;
+        })
+        .filter((text) => text.length > 0)
+        .join('\n');
+    }
+    return transcript
+      .map((line) => line.text.trim())
+      .filter((text) => text.length > 0)
+      .join(' ');
+  }
+
+  async fetchSubtitleTranscript(
     videoId: string,
     lang: string,
     includeTimestamps: boolean,
@@ -96,19 +120,17 @@ export class YouTubeTranscriptExtractor {
       const fetchSubtitles = this.deps.getSubtitles ?? getSubtitles;
       const result = await fetchSubtitles({
         videoID: videoId,
-        lang: lang,
+        lang,
         enableFallback: true,
       });
 
       let lines = result.lines;
       let adsStripped = 0;
 
-      // Filter out lines that fall within ad chapters
       if (stripAds && result.adChapters.length > 0) {
         const originalCount = lines.length;
         lines = lines.filter((line) => {
           const lineStartMs = line.start * 1000;
-          // Check if this line falls within any ad chapter
           return !result.adChapters.some(
             (ad: AdChapter) => lineStartMs >= ad.startMs && lineStartMs < ad.endMs
           );
@@ -121,6 +143,10 @@ export class YouTubeTranscriptExtractor {
         }
       }
 
+      if (!lines.length) {
+        throw new SubtitleUnavailableError('YouTube subtitle tracks produced no caption lines');
+      }
+
       return {
         text: this.formatTranscript(lines, includeTimestamps),
         actualLang: result.actualLang,
@@ -130,40 +156,29 @@ export class YouTubeTranscriptExtractor {
         metadata: result.metadata,
       };
     } catch (error) {
+      if (error instanceof SubtitleUnavailableError) throw error;
+      const message = (error as Error).message ?? String(error);
+      const lower = message.toLowerCase();
+      if (
+        lower.includes('could not find') ||
+        lower.includes('no caption') ||
+        lower.includes('no transcript') ||
+        lower.includes('subtitles are disabled') ||
+        lower.includes('not available')
+      ) {
+        throw new SubtitleUnavailableError(message);
+      }
       console.error('Failed to fetch transcript:', error);
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to retrieve transcript: ${(error as Error).message}`
+        `Failed to retrieve transcript: ${message}`
       );
     }
   }
+}
 
-  /**
-   * Formats transcript lines into readable text
-   */
-  formatTranscript(transcript: TranscriptLine[], includeTimestamps: boolean): string {
-    if (includeTimestamps) {
-      return transcript
-        .map((line) => {
-          const totalSeconds = Math.floor(line.start);
-          const hours = Math.floor(totalSeconds / 3600);
-          const mins = Math.floor((totalSeconds % 3600) / 60);
-          const secs = totalSeconds % 60;
-          // Use h:mm:ss for videos > 1 hour, mm:ss otherwise
-          const timestamp =
-            hours > 0
-              ? `[${hours}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}]`
-              : `[${mins}:${secs.toString().padStart(2, '0')}]`;
-          return `${timestamp} ${line.text.trim()}`;
-        })
-        .filter((text) => text.length > 0)
-        .join('\n');
-    }
-    return transcript
-      .map((line) => line.text.trim())
-      .filter((text) => text.length > 0)
-      .join(' ');
-  }
+function canonicalWatchUrl(videoId: string): string {
+  return `https://www.youtube.com/watch?v=${videoId}`;
 }
 
 export async function handleToolCall(
@@ -175,6 +190,9 @@ export async function handleToolCall(
   void context;
   const extractor = new YouTubeTranscriptExtractor(deps);
   const analyze = deps.analyzeVideo ?? analyzeVideo;
+  const info = deps.getVideoInfo ?? getVideoInfo;
+  const resolveInput = deps.resolveAnalysisInput ?? resolveAnalysisInput;
+  const runTranscribe = deps.transcribe ?? transcribe;
 
   switch (name) {
     case 'get_transcript': {
@@ -183,11 +201,13 @@ export async function handleToolCall(
         lang = 'en',
         include_timestamps = false,
         strip_ads = true,
+        source = 'auto',
       } = args as {
         url?: unknown;
         lang?: unknown;
         include_timestamps?: unknown;
         strip_ads?: unknown;
+        source?: unknown;
       };
 
       if (!input || typeof input !== 'string') {
@@ -196,68 +216,145 @@ export async function handleToolCall(
           'URL parameter is required and must be a string'
         );
       }
-
       if (lang && typeof lang !== 'string') {
         throw new McpError(ErrorCode.InvalidParams, 'Language code must be a string');
+      }
+      if (
+        source !== 'auto' &&
+        source !== 'youtube_subtitles' &&
+        source !== 'whisper' &&
+        source !== 'groq_whisper'
+      ) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          'source must be auto, youtube_subtitles, groq_whisper, or whisper'
+        );
       }
 
       try {
         const videoId = extractor.extractYoutubeId(input);
+        const watchUrl = input.startsWith('http') ? input : canonicalWatchUrl(videoId);
         console.log(
-          `Processing transcript for video: ${videoId}, lang: ${lang}, timestamps: ${include_timestamps}, strip_ads: ${strip_ads}`
+          `Processing transcript for video: ${videoId}, lang: ${lang}, timestamps: ${include_timestamps}, strip_ads: ${strip_ads}, source: ${source}`
         );
 
-        const result = await extractor.getTranscript(
-          videoId,
-          lang as string,
-          Boolean(include_timestamps),
-          strip_ads !== false
+        const result: TranscriptResult = await runTranscribe(
+          {
+            url: watchUrl,
+            videoId,
+            source: source as SourceMode,
+            lang: lang as string,
+            includeTimestamps: Boolean(include_timestamps),
+            stripAds: strip_ads !== false,
+          },
+          {
+            fetchSubtitles: async (options) => {
+              const subtitle = await extractor.fetchSubtitleTranscript(
+                options.videoId,
+                options.lang ?? 'en',
+                Boolean(options.includeTimestamps),
+                options.stripAds !== false
+              );
+              let text = subtitle.text;
+              if (subtitle.actualLang !== (options.lang ?? 'en')) {
+                text = `[Note: Requested language '${options.lang ?? 'en'}' not available. Using '${subtitle.actualLang}'. Available: ${subtitle.availableLanguages.join(', ')}]\n\n${text}`;
+              }
+              if (subtitle.adsStripped > 0) {
+                text = `[Note: ${subtitle.adsStripped} sponsored segment lines filtered out based on chapter markers]\n\n${text}`;
+              } else if (options.stripAds !== false && subtitle.adChaptersFound === 0) {
+                text +=
+                  '\n\n[Note: No chapter markers found. If summarizing, please exclude any sponsored segments or ads from the summary.]';
+              }
+              return {
+                text,
+                language: subtitle.actualLang,
+                applied_options: {
+                  lang: true,
+                  include_timestamps: Boolean(options.includeTimestamps),
+                  strip_ads: options.stripAds !== false,
+                },
+                metadata: subtitle.metadata,
+              } as any;
+            },
+          }
         );
-        console.log(
-          `Successfully extracted transcript (${result.text.length} chars, lang: ${result.actualLang}, ads stripped: ${result.adsStripped})`
-        );
 
-        // Build transcript with notes
-        let transcript = result.text;
+        // Recover metadata only for subtitle path when available through a second lightweight call is skipped;
+        // include source metadata in structured content always.
+        const metaBits = [
+          `source=${result.source}`,
+          `engine=${result.engine}`,
+          result.model ? `model=${result.model}` : null,
+          `lang=${result.language}`,
+        ].filter(Boolean);
 
-        // Add language fallback notice if different from requested
-        if (result.actualLang !== lang) {
-          transcript = `[Note: Requested language '${lang}' not available. Using '${result.actualLang}'. Available: ${result.availableLanguages.join(', ')}]\n\n${transcript}`;
-        }
-
-        // Add ad filtering notice based on what happened
-        if (result.adsStripped > 0) {
-          // Ads were filtered by chapter markers
-          transcript = `[Note: ${result.adsStripped} sponsored segment lines filtered out based on chapter markers]\n\n${transcript}`;
-        } else if (strip_ads !== false && result.adChaptersFound === 0) {
-          // No chapter markers found - add prompt hint as fallback
-          transcript +=
-            '\n\n[Note: No chapter markers found. If summarizing, please exclude any sponsored segments or ads from the summary.]';
-        }
-
-        // Claude Code v2.0.21+ needs structuredContent for proper display
         return {
           content: [
             {
               type: 'text' as const,
-              text: transcript,
+              text: result.text,
+            },
+            {
+              type: 'text' as const,
+              text: JSON.stringify({
+                source: result.source,
+                engine: result.engine,
+                model: result.model,
+                language: result.language,
+                language_probability: result.language_probability,
+                applied_options: result.applied_options,
+              }),
             },
           ],
           structuredContent: {
-            meta: `${result.metadata.title} | ${result.metadata.author} | ${result.metadata.subscriberCount} subs | ${result.metadata.viewCount} views | ${result.metadata.publishDate}`,
-            content: transcript.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' '),
+            meta: metaBits.join(' | '),
+            content: result.text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' '),
+            source: result.source,
+            engine: result.engine,
+            model: result.model,
+            language: result.language,
+            applied_options: result.applied_options,
           },
         };
       } catch (error) {
         console.error('Transcript extraction failed:', error);
-
-        if (error instanceof McpError) {
-          throw error;
+        if (error instanceof McpError) throw error;
+        if (error instanceof SubtitleUnavailableError) {
+          throw new McpError(ErrorCode.InvalidParams, error.message);
         }
-
         throw new McpError(
           ErrorCode.InternalError,
           `Failed to process transcript: ${(error as Error).message}`
+        );
+      }
+    }
+
+    case 'get_video_info': {
+      const { url: input } = args as { url?: unknown };
+      if (!input || typeof input !== 'string') {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          'URL parameter is required and must be a string'
+        );
+      }
+      try {
+        const videoId = extractor.extractYoutubeId(input);
+        const watchUrl = input.startsWith('http') ? input : canonicalWatchUrl(videoId);
+        const videoInfo = await info(watchUrl);
+        const text = JSON.stringify(videoInfo, null, 2);
+        return {
+          content: [{ type: 'text' as const, text }],
+          structuredContent: {
+            meta: `${videoInfo.title} | ${videoInfo.uploader}`,
+            content: text,
+            ...videoInfo,
+          },
+        };
+      } catch (error) {
+        if (error instanceof McpError) throw error;
+        throw new McpError(
+          ErrorCode.InternalError,
+          `Failed to extract video info: ${(error as Error).message}`
         );
       }
     }
@@ -291,41 +388,56 @@ export async function handleToolCall(
         );
       }
 
+      const resolved = await resolveInput(input);
       try {
-        console.log(`Analyzing video with TwelveLabs ${model}: ${input}`);
+        console.log(`Analyzing video with TwelveLabs ${model}: ${input} (${resolved.kind})`);
+        const analyzeUrl =
+          resolved.kind === 'direct'
+            ? resolved.value
+            : // upload path uses file stream adapter in twelvelabs-analyzer when file:// provided
+              `file://${resolved.value}`;
         const result = await analyze({
-          url: input,
+          url: analyzeUrl,
           prompt,
           model: model as PegasusModel,
           maxTokens: typeof max_tokens === 'number' ? max_tokens : undefined,
+          localFilePath: resolved.kind === 'upload' ? resolved.value : undefined,
         });
         console.log(
           `Analysis complete (${result.text.length} chars, finish: ${result.finishReason ?? 'n/a'})`
         );
-
+        const retention =
+          'TwelveLabs may retain uploaded assets according to your TwelveLabs account policy.';
         return {
           content: [
+            { type: 'text' as const, text: result.text },
             {
               type: 'text' as const,
-              text: result.text,
+              text: JSON.stringify({
+                provider: 'twelvelabs',
+                model: result.model,
+                finish_reason: result.finishReason,
+                input_kind: resolved.kind,
+                asset_retention: retention,
+                asset_id: result.assetId,
+                task_id: result.taskId,
+              }),
             },
           ],
           structuredContent: {
-            meta: `${result.model}${result.finishReason ? ` | ${result.finishReason}` : ''}`,
+            meta: `${result.model}${result.finishReason ? ` | ${result.finishReason}` : ''} | ${retention}`,
             content: result.text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' '),
           },
         };
       } catch (error) {
         console.error('Video analysis failed:', error);
-
-        if (error instanceof McpError) {
-          throw error;
-        }
-
+        if (error instanceof McpError) throw error;
         throw new McpError(
           ErrorCode.InternalError,
           `Failed to analyze video: ${(error as Error).message}`
         );
+      } finally {
+        await resolved.cleanup();
       }
     }
 

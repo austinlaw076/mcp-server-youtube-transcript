@@ -43,7 +43,7 @@ describe('upstream transcript contract', () => {
       metadata: { title: 'Title', author: 'Author', subscriberCount: '1k', viewCount: '2k', publishDate: '2026-01-01' },
     });
 
-    const result = await extractor.getTranscript('jNQXAC9IVRw', 'fr', true, true);
+    const result = await extractor.fetchSubtitleTranscript('jNQXAC9IVRw', 'fr', true, true);
 
     expect(mockedGetSubtitles).toHaveBeenCalledWith({ videoID: 'jNQXAC9IVRw', lang: 'fr', enableFallback: true });
     expect(result.text).toBe('[0:05] intro\n[1:01:05] main');
@@ -54,19 +54,25 @@ describe('upstream transcript contract', () => {
   it('preserves all lines when ad filtering is disabled', async () => {
     mockedGetSubtitles.mockResolvedValue({
       lines: [{ text: ' sponsor ', start: 65, dur: 2 }],
-      requestedLang: 'en', actualLang: 'en', availableLanguages: [],
+      requestedLang: 'en',
+      actualLang: 'en',
+      availableLanguages: [],
       adChapters: [{ title: '(Sponsor)', startMs: 60_000, endMs: 120_000 }],
       metadata: { title: '', author: '', subscriberCount: '', viewCount: '', publishDate: '' },
     });
 
-    const result = await extractor.getTranscript('jNQXAC9IVRw', 'en', false, false);
+    const result = await extractor.fetchSubtitleTranscript('jNQXAC9IVRw', 'en', false, false);
 
     expect(result.text).toBe('sponsor');
     expect(result.adsStripped).toBe(0);
   });
 
   it('keeps the upstream tool surface and safety annotations stable', () => {
-    expect(TOOLS.map(({ name }) => name)).toEqual(['get_transcript', 'analyze_video']);
+    expect(TOOLS.map(({ name }) => name)).toEqual([
+      'get_transcript',
+      'get_video_info',
+      'analyze_video',
+    ]);
     expect(TOOLS).toMatchSnapshot();
     for (const tool of TOOLS) {
       expect(tool.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });

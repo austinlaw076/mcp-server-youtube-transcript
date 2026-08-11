@@ -1,11 +1,10 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
 
-// Define tool configurations
 export const TOOLS: Tool[] = [
   {
     name: 'get_transcript',
     description:
-      "Extract transcript from a YouTube video URL or ID. Automatically falls back to available languages if requested language is not available.",
+      'Extract transcript from a YouTube video URL or ID. Supports YouTube subtitles plus optional Groq/local Whisper fallbacks. Automatically falls back across caption languages when requested language is unavailable.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -31,15 +30,33 @@ export const TOOLS: Tool[] = [
             "Filter out sponsored segments from transcript based on chapter markers (e.g., chapters marked as 'Werbung', 'Ad', 'Sponsor'). Default: true",
           default: true,
         },
+        source: {
+          type: 'string',
+          enum: ['auto', 'youtube_subtitles', 'whisper', 'groq_whisper'],
+          description:
+            'auto (default): prefer YouTube subtitles, then Groq Whisper, then local faster-whisper only after SubtitleUnavailableError / typed Groq-unavailable; youtube_subtitles: captions only; whisper: local faster-whisper only; groq_whisper: Groq then local only on typed Groq-unavailable.',
+          default: 'auto',
+        },
       },
       required: ['url'],
     },
-    // OutputSchema describes structuredContent format for Claude Code
     outputSchema: {
       type: 'object',
       properties: {
-        meta: { type: 'string', description: 'Title | Author | Subs | Views | Date' },
+        meta: { type: 'string', description: 'Title | Author | Subs | Views | Date | source metadata' },
         content: { type: 'string' },
+        source: { type: 'string', enum: ['youtube_subtitles', 'groq_whisper', 'whisper'] },
+        engine: { type: 'string' },
+        model: { type: ['string', 'null'] },
+        language: { type: 'string' },
+        applied_options: {
+          type: 'object',
+          properties: {
+            lang: { type: 'boolean' },
+            include_timestamps: { type: 'boolean' },
+            strip_ads: { type: 'boolean' },
+          },
+        },
       },
       required: ['content'],
     },
@@ -50,16 +67,44 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: 'get_video_info',
+    description:
+      'Get video metadata including title, description, uploader, duration, counts, channel, tags, thumbnail, and canonical URL from a YouTube video URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'YouTube video URL to inspect',
+        },
+      },
+      required: ['url'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        meta: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['content'],
+    },
+    annotations: {
+      title: 'Get Video Info',
+      readOnlyHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
     name: 'analyze_video',
     description:
-      'Analyze a video with TwelveLabs Pegasus (video-understanding model) to generate a summary or answer a question. Unlike get_transcript, this reasons over what is shown on screen, so it works for videos with little or no speech. Requires a TWELVELABS_API_KEY and a publicly reachable direct video URL (e.g. .mp4/.mov/.webm); a YouTube watch page URL is NOT a direct media file and will not work.',
+      'Analyze a video with TwelveLabs Pegasus. Accepts a publicly reachable direct media URL (.mp4/.mov/.webm) or a YouTube URL (downloaded and uploaded under controlled limits). Requires TWELVELABS_API_KEY or TWELVELABS_BWS_SECRET_ID. Uploaded assets may be retained by TwelveLabs.',
     inputSchema: {
       type: 'object',
       properties: {
         url: {
           type: 'string',
           description:
-            'Publicly reachable direct video URL (e.g. an .mp4/.mov/.webm link or pre-signed URL). Not a YouTube watch page.',
+            'Direct media URL (.mp4/.mov/.webm) or YouTube watch/Shorts URL. YouTube inputs are downloaded locally then uploaded.',
         },
         prompt: {
           type: 'string',
@@ -84,7 +129,7 @@ export const TOOLS: Tool[] = [
     outputSchema: {
       type: 'object',
       properties: {
-        meta: { type: 'string', description: 'Model | finish reason' },
+        meta: { type: 'string', description: 'Model | finish reason | retention note' },
         content: { type: 'string', description: 'Generated analysis text' },
       },
       required: ['content'],

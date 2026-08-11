@@ -1,77 +1,114 @@
+import { createReadStream } from 'node:fs';
 import { TwelveLabs } from 'twelvelabs-js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 /**
- * Pegasus is TwelveLabs' video-understanding model. Unlike a transcript, which
- * only captures spoken words, Pegasus reasons over what is actually shown on
- * screen, so it can summarize or answer questions about videos that have little
- * or no speech (demos, gameplay, b-roll, music videos, etc.).
- *
- * This module is an optional, self-contained adapter: it is only imported when
- * the `analyze_video` tool is invoked, so the core transcript functionality
- * keeps working with zero TwelveLabs configuration.
+ * Pegasus is TwelveLabs' video-understanding model.
  */
 
 export type PegasusModel = 'pegasus1.2' | 'pegasus1.5';
 
 export interface AnalyzeOptions {
   /**
-   * A publicly reachable, direct video URL (e.g. an .mp4/.mov/.webm link or a
-   * pre-signed URL). TwelveLabs fetches the file server-side, so it must be a
-   * media file the platform can download — not a YouTube watch page, which
-   * serves HTML rather than a raw video stream.
+   * Direct media URL, or file:// for local upload path. Prefer localFilePath for uploads.
    */
   url: string;
-  /** Natural-language instruction or question for the model. */
   prompt: string;
-  /** Pegasus model to use. Defaults to `pegasus1.2`. */
   model?: PegasusModel;
-  /** Maximum response length in tokens (2-4096 for pegasus1.2). Defaults to 2048. */
   maxTokens?: number;
+  localFilePath?: string;
 }
 
 export interface AnalyzeResult {
   text: string;
   model: PegasusModel;
-  /** Why the model stopped, e.g. "stop" or "length". Present when returned by the API. */
   finishReason?: string;
+  assetId?: string;
+  taskId?: string;
 }
 
 const DEFAULT_MODEL: PegasusModel = 'pegasus1.2';
 const DEFAULT_MAX_TOKENS = 2048;
+const execFileAsync = promisify(execFile);
 
-/**
- * Reads the API key from the environment. Kept separate so callers can give a
- * clear, actionable error before any network work happens.
- */
-function getApiKey(): string {
-  const apiKey = process.env.TWELVELABS_API_KEY;
-  if (!apiKey) {
+async function getApiKey(): Promise<string> {
+  if (process.env.TWELVELABS_API_KEY) return process.env.TWELVELABS_API_KEY;
+  const secretId = process.env.TWELVELABS_BWS_SECRET_ID;
+  if (!secretId) {
     throw new Error(
-      'TWELVELABS_API_KEY environment variable is not set. ' +
-        'Get a free key at https://twelvelabs.io and add it to your MCP server configuration.'
+      'TWELVELABS_API_KEY / TWELVELABS_BWS_SECRET_ID is not set. Get a key at https://twelvelabs.io'
     );
   }
-  return apiKey;
+  const { stdout } = await execFileAsync(
+    process.env.BWS_BIN ?? 'bws',
+    ['secret', 'get', secretId, '--output', 'json'],
+    { timeout: 15_000, maxBuffer: 64 * 1024 }
+  );
+  const secret = JSON.parse(stdout) as { value?: unknown };
+  if (typeof secret.value !== 'string' || !secret.value) {
+    throw new Error('BWS did not return a TwelveLabs API key');
+  }
+  return secret.value;
 }
 
-/**
- * Runs prompt-based video analysis with TwelveLabs Pegasus and returns the
- * generated text. The client is created per-call so the module stays free of
- * top-level side effects (the SDK throws if no key is present at construction).
- */
 export async function analyzeVideo(options: AnalyzeOptions): Promise<AnalyzeResult> {
   const { url, prompt } = options;
   const model = options.model ?? DEFAULT_MODEL;
   const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
 
-  if (!url) {
+  if (!url && !options.localFilePath) {
     throw new Error('A video URL is required for analysis.');
   }
   if (!prompt) {
     throw new Error('A prompt is required for analysis.');
   }
 
-  const client = new TwelveLabs({ apiKey: getApiKey() });
+  const client = new TwelveLabs({ apiKey: await getApiKey() });
+
+  if (options.localFilePath) {
+    const asset = await client.assets.create({
+      method: 'direct',
+      file: createReadStream(options.localFilePath),
+      filename: options.localFilePath.split('/').pop() ?? 'video.mp4',
+    });
+    if (!asset.id) throw new Error('TwelveLabs did not return an asset ID');
+
+    // Wait for asset readiness with a bounded poll.
+    const deadline = Date.now() + 15 * 60 * 1000;
+    while (Date.now() < deadline) {
+      const current = await client.assets.retrieve(asset.id);
+      if (current.status === 'ready') break;
+      if (current.status === 'failed') throw new Error('TwelveLabs rejected the uploaded video');
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+
+    const task = await client.analyzeAsync.tasks.create({
+      video: { type: 'asset_id', assetId: asset.id },
+      prompt,
+      maxTokens,
+      temperature: 0.2,
+      modelName: model,
+    } as any);
+
+    if (!task.taskId) throw new Error('TwelveLabs did not return an analysis task ID');
+    const taskDeadline = Date.now() + 15 * 60 * 1000;
+    while (Date.now() < taskDeadline) {
+      const current = await client.analyzeAsync.tasks.retrieve(task.taskId);
+      if (current.status === 'ready' && current.result) {
+        return {
+          text: current.result.data,
+          model,
+          finishReason: current.result.finishReason,
+          assetId: asset.id,
+          taskId: task.taskId,
+        };
+      }
+      if (current.status === 'failed') throw new Error('TwelveLabs analysis failed');
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    throw new Error('TwelveLabs analysis timed out');
+  }
 
   const response = await client.analyze({
     modelName: model,

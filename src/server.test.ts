@@ -17,9 +17,17 @@ describe('createTranscriptServer factory', () => {
     // Fallback: compare contract and prove both servers handle list via transport-less request helpers.
     const toolsA = await invokeList(a);
     const toolsB = await invokeList(b);
-    expect(toolsA.map((t: { name: string }) => t.name)).toEqual(['get_transcript', 'analyze_video']);
+    expect(toolsA.map((t: { name: string }) => t.name)).toEqual([
+      'get_transcript',
+      'get_video_info',
+      'analyze_video',
+    ]);
     expect(toolsB.map((t: { name: string }) => t.name)).toEqual(toolsA.map((t: { name: string }) => t.name));
-    expect(TOOLS.map((t) => t.name)).toEqual(['get_transcript', 'analyze_video']);
+    expect(TOOLS.map((t) => t.name)).toEqual([
+      'get_transcript',
+      'get_video_info',
+      'analyze_video',
+    ]);
     void listA;
   });
 
@@ -34,7 +42,7 @@ describe('createTranscriptServer factory', () => {
     const server = createTranscriptServer();
     // Server exists and can list tools without connect()
     const tools = await invokeList(server);
-    expect(tools).toHaveLength(2);
+    expect(tools).toHaveLength(3);
     await server.close().catch(() => undefined);
   });
 });

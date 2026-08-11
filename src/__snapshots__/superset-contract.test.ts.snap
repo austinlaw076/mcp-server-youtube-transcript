@@ -1,0 +1,59 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`superset tool contract snapshot > exposes exactly three tools with source enum and annotations 1`] = `
+{
+  "actualSources": [
+    "youtube_subtitles",
+    "groq_whisper",
+    "whisper",
+  ],
+  "scopesPlanned": {
+    "analyze_video": "video:analyze",
+    "get_transcript": "transcript:read",
+    "get_video_info": "transcript:read",
+  },
+  "tools": [
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Get Transcript",
+      },
+      "name": "get_transcript",
+      "required": [
+        "url",
+      ],
+      "sourceEnum": [
+        "auto",
+        "youtube_subtitles",
+        "whisper",
+        "groq_whisper",
+      ],
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Get Video Info",
+      },
+      "name": "get_video_info",
+      "required": [
+        "url",
+      ],
+      "sourceEnum": null,
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Analyze Video (TwelveLabs Pegasus)",
+      },
+      "name": "analyze_video",
+      "required": [
+        "url",
+      ],
+      "sourceEnum": null,
+    },
+  ],
+}
+`;
