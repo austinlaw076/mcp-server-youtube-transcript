@@ -1,6 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
+  type ActualSource,
+  type AudioTranscriber,
+  type AudioTranscriptResult,
   GroqUnavailableError,
+  ProviderUnavailableError,
   SubtitleUnavailableError,
 } from './types.js';
 import { __resetLocalWhisperLockForTests, transcribe } from './pipeline.js';
@@ -188,5 +192,68 @@ describe('transcript source fallback matrix', () => {
       )
     ).rejects.toBeInstanceOf(SubtitleUnavailableError);
     expect(downloadAudio).not.toHaveBeenCalled();
+  });
+
+  it('models results produced by DeepInfra and multiple Whisper providers', () => {
+    const results: AudioTranscriptResult[] = [
+      {
+        text: 'from DeepInfra',
+        engine: 'deepinfra-whisper',
+        model: 'whisper-large-v3',
+        language: 'en',
+        language_probability: null,
+        source: 'deepinfra_whisper',
+      },
+      {
+        text: 'from multiple providers',
+        engine: 'whisper',
+        model: null,
+        language: 'en',
+        language_probability: null,
+        source: 'mixed_whisper',
+      },
+    ];
+    const sources: ActualSource[] = results.flatMap((result) =>
+      result.source === undefined ? [] : [result.source]
+    );
+
+    expect(sources).toEqual(['deepinfra_whisper', 'mixed_whisper']);
+  });
+
+  it('allows a retryable provider failure to advance to the next transcriber', async () => {
+    const unavailable = new ProviderUnavailableError('deepinfra', 'temporarily unavailable', true);
+    const fallback = vi.fn<AudioTranscriber>(async (audioFile, language, signal) => ({
+      text: `${audioFile}:${language}:${signal?.aborted ?? false}`,
+      engine: 'faster-whisper',
+      model: 'base',
+      language: language ?? 'en',
+      language_probability: 1,
+      source: 'whisper',
+    }));
+    const providers: AudioTranscriber[] = [
+      async () => {
+        throw unavailable;
+      },
+      fallback,
+    ];
+    const controller = new AbortController();
+    let result;
+
+    for (const provider of providers) {
+      try {
+        result = await provider('/tmp/audio.mp3', 'en', controller.signal);
+        break;
+      } catch (error) {
+        if (!(error instanceof ProviderUnavailableError) || !error.retryable) throw error;
+      }
+    }
+
+    expect(result).toMatchObject({ text: '/tmp/audio.mp3:en:false', source: 'whisper' });
+    expect(fallback).toHaveBeenCalledWith('/tmp/audio.mp3', 'en', controller.signal);
+    expect(unavailable).toMatchObject({
+      provider: 'deepinfra',
+      reason: 'temporarily unavailable',
+      retryable: true,
+    });
   });
 });

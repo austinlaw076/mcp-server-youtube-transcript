@@ -1,5 +1,10 @@
 export type SourceMode = 'auto' | 'youtube_subtitles' | 'whisper' | 'groq_whisper';
-export type ActualSource = 'youtube_subtitles' | 'groq_whisper' | 'whisper';
+export type ActualSource =
+  | 'youtube_subtitles'
+  | 'groq_whisper'
+  | 'deepinfra_whisper'
+  | 'mixed_whisper'
+  | 'whisper';
 
 export class SubtitleUnavailableError extends Error {
   readonly code = 'subtitle_unavailable' as const;
@@ -15,6 +20,20 @@ export class GroqUnavailableError extends Error {
   constructor(message = 'Groq Whisper is unavailable') {
     super(message);
     this.name = 'GroqUnavailableError';
+  }
+}
+
+/** Typed signal that an audio transcription provider is temporarily unavailable. */
+export class ProviderUnavailableError extends Error {
+  readonly code = 'provider_unavailable' as const;
+
+  constructor(
+    readonly provider: string,
+    readonly reason: string,
+    readonly retryable = true
+  ) {
+    super(`${provider} transcription provider is unavailable: ${reason}`);
+    this.name = 'ProviderUnavailableError';
   }
 }
 
@@ -35,6 +54,12 @@ export type TranscriptResult = {
 export type AudioTranscriptResult = Omit<TranscriptResult, 'source' | 'applied_options'> & {
   source?: ActualSource;
 };
+
+export type AudioTranscriber = (
+  audioFile: string,
+  language: string | undefined,
+  signal: AbortSignal
+) => Promise<AudioTranscriptResult>;
 
 export type TranscribeOptions = {
   url: string;
