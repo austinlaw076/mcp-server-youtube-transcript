@@ -34,7 +34,7 @@ Bounded `yt-dlp --dump-single-json` metadata for a YouTube URL.
 
 ## analyze_video
 
-- Direct `.mp4/.mov/.webm` URLs stay remote (`kind=direct`) only when they are public HTTPS URLs without credentials or localhost/private/link-local/unspecified/multicast literal IP addresses.
+- Direct `.mp4/.mov/.webm` URLs stay remote (`kind=direct`) only when they are public HTTPS URLs without credentials or `localhost`/`*.localhost`/private/link-local/unspecified/multicast literal IP addresses.
 - YouTube URLs are downloaded under size/duration limits then uploaded (`kind=upload`)
 - TwelveLabs may retain uploaded assets; results disclose retention
 - Direct-media validation does not resolve DNS or fetch URLs on the MCP host. DNS answers and third-party redirects are enforced by the downstream TwelveLabs request path; network egress and redirect policy remain an external deployment responsibility.

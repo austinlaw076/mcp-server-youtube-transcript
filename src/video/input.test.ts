@@ -14,6 +14,7 @@ describe('analysis input resolver', () => {
       'https://cdn.example.com/demo.mp4',
       'https://203.0.113.10/demo.mov',
       'https://[2001:db8::10]/demo.webm',
+      'https://CDN.EXAMPLE.COM../demo.mp4',
     ]) {
       const resolved = await resolveAnalysisInput(url);
       expect(resolved).toMatchObject({ kind: 'direct', value: url });
@@ -23,6 +24,14 @@ describe('analysis input resolver', () => {
       'http://cdn.example.com/demo.mp4',
       'https://user:pass@cdn.example.com/demo.mp4',
       'https://localhost/demo.mp4',
+      'https://localhost./demo.mp4',
+      'https://LOCALHOST./demo.mp4',
+      'https://a.localhost/demo.mp4',
+      'https://a.localhost./demo.mp4',
+      'https://user:pass@localhost./demo.mp4',
+      'https://user:pass@LOCALHOST./demo.mp4',
+      'https://user:pass@a.localhost/demo.mp4',
+      'https://user:pass@a.localhost./demo.mp4',
       'https://127.0.0.1/demo.mp4',
       'https://10.0.0.1/demo.mp4',
       'https://172.16.0.1/demo.mp4',

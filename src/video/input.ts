@@ -57,12 +57,12 @@ function isForbiddenIpv6(address: string): boolean {
 }
 
 export function assertPublicHttpsMediaUrl(parsed: URL): void {
-  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
   const family = isIP(hostname);
   const forbidden =
     parsed.protocol !== 'https:' ||
     Boolean(parsed.username || parsed.password) ||
-    hostname === 'localhost' ||
+    (hostname === 'localhost' || hostname.endsWith('.localhost')) ||
     (family === 4 && isForbiddenIpv4(hostname.split('.').map(Number))) ||
     (family === 6 && isForbiddenIpv6(hostname));
   if (forbidden) {
