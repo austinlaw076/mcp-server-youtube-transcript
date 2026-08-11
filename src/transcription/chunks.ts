@@ -50,6 +50,7 @@ export function planAudioChunks(durationSeconds: number): AudioChunkRange[] {
   const ranges: AudioChunkRange[] = [];
   const stepSeconds = AUDIO_CHUNK_SECONDS - AUDIO_CHUNK_OVERLAP_SECONDS;
   for (let startSeconds = 0; startSeconds < durationSeconds; startSeconds += stepSeconds) {
+    if (startSeconds !== 0 && startSeconds + AUDIO_CHUNK_OVERLAP_SECONDS >= durationSeconds) break;
     ranges.push({
       startSeconds,
       endSeconds: Math.min(startSeconds + AUDIO_CHUNK_SECONDS, durationSeconds),
@@ -84,10 +85,18 @@ export async function splitAudio(
   const cleanupDir = deps.cleanupDir ?? ((target) => fs.rm(target, { recursive: true, force: true }));
   const createChunk = deps.createChunk ?? defaultCreateChunk;
   let cleaned = false;
+  let cleanupInFlight: Promise<void> | undefined;
   const cleanup = async () => {
-    if (!cleaned) {
-      cleaned = true;
-      await cleanupDir(directory);
+    if (cleaned) return;
+    if (!cleanupInFlight) {
+      cleanupInFlight = cleanupDir(directory).then(() => {
+        cleaned = true;
+      });
+    }
+    try {
+      await cleanupInFlight;
+    } finally {
+      cleanupInFlight = undefined;
     }
   };
 
@@ -110,8 +119,11 @@ export async function splitAudio(
   } catch (error) {
     try {
       await cleanup();
-    } catch {
-      // Keep the splitter or cancellation error as the caller-visible failure.
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Audio chunk splitting failed and cleanup did not complete'
+      );
     }
     throw error;
   }
@@ -128,7 +140,11 @@ export function mergeChunkSegments(chunks: ChunkSegments[]): TimestampedSegment[
         end: chunk.startSeconds + segment.end,
         text: segment.text,
       };
-      if (absolute.end > emittedTimelineEnd) merged.push(absolute);
+      if (absolute.end > emittedTimelineEnd) {
+        const clipped = { ...absolute, start: Math.max(absolute.start, emittedTimelineEnd) };
+        merged.push(clipped);
+        emittedTimelineEnd = clipped.end;
+      }
     }
     emittedTimelineEnd = Math.max(emittedTimelineEnd, chunk.endSeconds);
   }

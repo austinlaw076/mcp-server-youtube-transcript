@@ -36,6 +36,24 @@ describe('audio chunk splitting', () => {
     ]);
   });
 
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'rejects an invalid duration of %s seconds',
+    (durationSeconds) => {
+      expect(() => planAudioChunks(durationSeconds)).toThrow('Audio duration must be a positive finite number');
+    }
+  );
+
+  it('keeps an exact 1,200-second duration in one chunk', () => {
+    expect(planAudioChunks(1_200)).toEqual([{ startSeconds: 0, endSeconds: 1_200 }]);
+  });
+
+  it('starts the second chunk at the first three-second overlap boundary', () => {
+    expect(planAudioChunks(1_201)).toEqual([
+      { startSeconds: 0, endSeconds: 1_200 },
+      { startSeconds: 1_197, endSeconds: 1_201 },
+    ]);
+  });
+
   it('removes already-created chunks when splitting is aborted', async () => {
     const controller = new AbortController();
     const cleanupDir = vi.fn(async () => undefined);
@@ -80,6 +98,41 @@ describe('audio chunk splitting', () => {
     expect(cleanupDir).toHaveBeenCalledOnce();
     expect(cleanupDir).toHaveBeenCalledWith('/tmp/chunks-success');
   });
+
+  it('allows cleanup to be retried after cleanupDir fails', async () => {
+    const cleanupError = new Error('temporary cleanup failure');
+    const cleanupDir = vi.fn().mockRejectedValueOnce(cleanupError).mockResolvedValueOnce(undefined);
+    const result = await splitAudio('/tmp/audio.mp3', 1, new AbortController().signal, {
+      createTempDir: async () => '/tmp/chunks-retry',
+      createChunk: async () => undefined,
+      cleanupDir,
+    });
+
+    await expect(result.cleanup()).rejects.toBe(cleanupError);
+    await expect(result.cleanup()).resolves.toBeUndefined();
+
+    expect(cleanupDir).toHaveBeenCalledTimes(2);
+  });
+
+  it('surfaces cleanup failure when a split failure leaves chunks behind', async () => {
+    const splitError = new Error('ffmpeg failed');
+    const cleanupError = new Error('cleanup failed');
+
+    await expect(
+      splitAudio('/tmp/audio.mp3', 1, new AbortController().signal, {
+        createTempDir: async () => '/tmp/chunks-cleanup-failure',
+        createChunk: async () => {
+          throw splitError;
+        },
+        cleanupDir: async () => {
+          throw cleanupError;
+        },
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AggregateError && error.errors.includes(splitError) && error.errors.includes(cleanupError)
+    );
+  });
 });
 
 describe('chunk timeline merging', () => {
@@ -106,7 +159,7 @@ describe('chunk timeline merging', () => {
     ]);
   });
 
-  it('keeps a segment that crosses the overlap end rather than comparing its text', () => {
+  it('clips a segment that crosses the overlap end rather than comparing its text', () => {
     expect(
       mergeChunkSegments([
         {
@@ -120,6 +173,26 @@ describe('chunk timeline merging', () => {
           segments: [{ start: 2, end: 4, text: 'crosses boundary' }],
         },
       ])
-    ).toEqual([{ start: 1_199, end: 1_201, text: 'crosses boundary' }]);
+    ).toEqual([{ start: 1_200, end: 1_201, text: 'crosses boundary' }]);
+  });
+
+  it('clips a later segment that crosses previously emitted timeline coverage', () => {
+    expect(
+      mergeChunkSegments([
+        {
+          startSeconds: 0,
+          endSeconds: 1_200,
+          segments: [{ start: 1_198, end: 1_200, text: 'earlier words' }],
+        },
+        {
+          startSeconds: 1_197,
+          endSeconds: 2_397,
+          segments: [{ start: 2, end: 4, text: 'later words' }],
+        },
+      ])
+    ).toEqual([
+      { start: 1_198, end: 1_200, text: 'earlier words' },
+      { start: 1_200, end: 1_201, text: 'later words' },
+    ]);
   });
 });
