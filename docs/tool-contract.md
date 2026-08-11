@@ -5,6 +5,10 @@
 1. `get_transcript`
 2. `get_video_info`
 3. `analyze_video`
+4. `start_transcription`
+5. `get_transcription_status`
+6. `get_transcription_result`
+7. `cancel_transcription`
 
 ## get_transcript
 
@@ -32,6 +36,23 @@ Fallback matrix:
 
 Bounded `yt-dlp --dump-single-json` metadata for a YouTube URL.
 
+## Async transcription lifecycle
+
+Use `start_transcription` with a YouTube `url`, optional `lang`, and `strategy: auto`
+when captions are unavailable or a potentially long audio transcription is needed.
+Captions still return synchronously. Audio jobs accept videos up to **7,200 seconds
+(two hours)** and return a UUIDv4 `job_id` plus a five-second polling interval while
+queued or running.
+
+- `get_transcription_status(job_id)` returns a sanitized lifecycle state.
+- `get_transcription_result(job_id)` returns text only after success; pending,
+  failed, and cancelled jobs never expose partial text or provider internals.
+- `cancel_transcription(job_id)` is idempotent and aborts a running job.
+
+Audio chunks try Groq Whisper, then DeepInfra Whisper, then local Whisper. Completed
+results report `groq_whisper`, `deepinfra_whisper`, `whisper`, or `mixed_whisper` and
+provider chunk counts. Terminal records and transcript text expire after 24 hours.
+
 ## analyze_video
 
 - Direct `.mp4/.mov/.webm` URLs stay remote (`kind=direct`) only when they are public HTTPS URLs without credentials or `localhost`/`*.localhost`/private/link-local/unspecified/multicast literal IP addresses.
@@ -42,6 +63,7 @@ Bounded `yt-dlp --dump-single-json` metadata for a YouTube URL.
 ## External data / secrets
 
 - Groq: `GROQ_API_KEY` or BWS `GROQ_BWS_SECRET_ID`
+- DeepInfra: `DEEPINFRA_API_KEY` or BWS `DEEPINFRA_BWS_SECRET_ID`
 - TwelveLabs: `TWELVELABS_API_KEY` or BWS `TWELVELABS_BWS_SECRET_ID`
 - Local Whisper: `WHISPER_PYTHON`, `WHISPER_MODEL`, `scripts/transcribe.py`
 - yt-dlp on PATH

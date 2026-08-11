@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://youtube.openvm067.space';
+const DEFAULT_STATE_DIR = '/home/austin/.local/state/yt-transcript-mcp';
 
 const positiveInt = z.coerce.number().int().positive();
 
@@ -14,6 +15,9 @@ const schema = z.object({
   analysisConcurrency: positiveInt.default(1),
   rateLimitPerMinute: positiveInt.default(30),
   whisperPython: z.string().min(1).default('python3'),
+  stateDir: z.string().min(1).default(DEFAULT_STATE_DIR),
+  groqBwsSecretId: z.string().min(1).optional(),
+  deepinfraBwsSecretId: z.string().min(1).optional(),
   production: z.boolean().default(true),
 });
 
@@ -32,6 +36,9 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     analysisConcurrency: env.REMOTE_MCP_ANALYSIS_CONCURRENCY ?? 1,
     rateLimitPerMinute: env.REMOTE_MCP_RATE_LIMIT_PER_MINUTE ?? 30,
     whisperPython: env.WHISPER_PYTHON ?? 'python3',
+    stateDir: env.REMOTE_MCP_STATE_DIR ?? DEFAULT_STATE_DIR,
+    groqBwsSecretId: env.GROQ_BWS_SECRET_ID,
+    deepinfraBwsSecretId: env.DEEPINFRA_BWS_SECRET_ID,
     production: !allowTestNonprod,
   });
 

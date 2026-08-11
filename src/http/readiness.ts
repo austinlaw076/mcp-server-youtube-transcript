@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +36,9 @@ export async function checkRuntimePrerequisites(
   try {
     createServer();
     await checkAccess(transcriberPath);
+    await checkAccess(config.stateDir, constants.R_OK | constants.W_OK);
     await run('yt-dlp', ['--version'], { timeout: 5_000 });
+    await run('ffmpeg', ['-version'], { timeout: 5_000 });
     await run(config.whisperPython, ['-c', 'import faster_whisper'], { timeout: 5_000 });
     return true;
   } catch {

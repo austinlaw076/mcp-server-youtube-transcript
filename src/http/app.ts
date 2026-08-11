@@ -10,6 +10,9 @@ import { createRuntimeSemaphores } from '../runtime/concurrency.js';
 export type HttpAppDeps = {
   config: HttpConfig;
   toolDeps?: ToolDependencies;
+  transcriptionRuntime?: {
+    toolDeps: Pick<ToolDependencies, 'jobStore' | 'transcriptionWorker'>;
+  };
   ready?: () => boolean | Promise<boolean>;
   serverFactory?: typeof createTranscriptServer;
 };
@@ -52,6 +55,11 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
   const semaphores = createRuntimeSemaphores(config.transcriptConcurrency, config.analysisConcurrency);
   const isReady = deps.ready ?? (() => true);
   const serverFactory = deps.serverFactory ?? createTranscriptServer;
+  const sharedToolDeps = {
+    ...deps.toolDeps,
+    ...deps.transcriptionRuntime?.toolDeps,
+    semaphores,
+  };
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: config.requestBytes }));
@@ -100,8 +108,7 @@ export function createHttpMcpApp(deps: HttpAppDeps): Express {
       sessionIdGenerator: undefined,
     });
     const server = serverFactory({
-      ...deps.toolDeps,
-      semaphores,
+      ...sharedToolDeps,
     });
     await server.connect(transport);
     try {

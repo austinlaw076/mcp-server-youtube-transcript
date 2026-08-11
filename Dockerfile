@@ -1,5 +1,5 @@
 # Stage 1: Build the application
-FROM node:18-alpine AS builder
+FROM node:22.22-alpine AS builder
 
 # Set working directory
 WORKDIR /app
@@ -9,6 +9,7 @@ COPY package.json package-lock.json ./
 
 # Install dependencies
 RUN npm install
+RUN node --input-type=module -e "import 'node:sqlite'"
 
 # Copy the rest of the application
 COPY . .
@@ -17,7 +18,7 @@ COPY . .
 RUN npm run build
 
 # Stage 2: Create the production image
-FROM node:18-alpine AS production
+FROM node:22.22-alpine AS production
 
 # Set working directory
 WORKDIR /app
@@ -28,6 +29,7 @@ COPY --from=builder /app/package.json /app/package-lock.json /app/
 
 # Install production dependencies only
 RUN npm ci --omit=dev
+RUN node --input-type=module -e "import 'node:sqlite'"
 
 # Specify the default command
 ENTRYPOINT ["node", "dist/index.js"]

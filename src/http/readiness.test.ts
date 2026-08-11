@@ -11,7 +11,10 @@ const config = loadHttpConfig({
 describe('runtime readiness', () => {
   it('requires config, transcriber, yt-dlp, and local Python runtime', async () => {
     const run = vi.fn(async () => ({ stdout: '', stderr: '' }));
-    expect(await checkRuntimePrerequisites(config, { access: async () => undefined, execFile: run })).toBe(true);
+    const checkAccess = vi.fn(async () => undefined);
+    expect(await checkRuntimePrerequisites(config, { access: checkAccess, execFile: run })).toBe(true);
+    expect(checkAccess).toHaveBeenCalledWith(config.stateDir, expect.any(Number));
+    expect(run).toHaveBeenCalledWith('ffmpeg', ['-version'], expect.any(Object));
     expect(run).toHaveBeenCalledWith('yt-dlp', ['--version'], expect.any(Object));
     expect(run).toHaveBeenCalledWith('python3', ['-c', 'import faster_whisper'], expect.any(Object));
   });
