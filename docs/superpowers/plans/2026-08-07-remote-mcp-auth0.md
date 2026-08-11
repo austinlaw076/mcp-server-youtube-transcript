@@ -18,6 +18,11 @@
 - Bind only to `127.0.0.1`; never expose the origin port publicly.
 - Keep stdio and HTTP processes independent.
 - Never log bearer tokens, Auth0 secrets, BWS values, or raw process environments.
+- Preserve `source=auto|youtube_subtitles|whisper`: `auto` may enter the Groq
+  then local Whisper path only on explicit `SubtitleUnavailableError`, never on
+  429, authentication, timeout, parse, or other backend failures. Actual source
+  output is exactly `youtube_subtitles`, `groq_whisper`, or `whisper`; the
+  `whisper` input never calls Groq.
 
 ---
 
@@ -130,7 +135,14 @@ Use the SDK bearer-auth middleware/verifier contract. Keep metadata, `/healthz`,
 
 Allow the configured public host and loopback probe host only. Reject mismatched Host/Origin before MCP dispatch.
 
-- [ ] **Step 5: Run tests and commit**
+- [ ] **Step 5: Preserve source-selection error semantics through HTTP**
+
+Add HTTP contract tests using injected subtitle/Groq/local fakes. Assert only
+`SubtitleUnavailableError` begins the audio fallback chain, 429/authentication/
+timeout/parse errors never fall back, `source=whisper` never invokes Groq, and
+returned metadata reports `youtube_subtitles`, `groq_whisper`, or `whisper`.
+
+- [ ] **Step 6: Run tests and commit**
 
 Commit as `feat: expose oauth protected resource metadata`.
 
@@ -231,7 +243,10 @@ Commit as `feat: protect remote mcp quota and responsiveness`.
 
 - [ ] **Step 1: Add an end-to-end local test server**
 
-Use an ephemeral issuer/JWKS server and signed tokens to exercise discovery, initialize, list-tools, scope denial, one metadata call, and log redaction.
+Use an ephemeral issuer/JWKS server and signed tokens to exercise discovery,
+initialize, list-tools, scope denial, one metadata call, log redaction, timeout,
+cancellation, and bounded transcript/analysis concurrency without starving
+metadata or authorization routes.
 
 - [ ] **Step 2: Run tests, typecheck, build, and npm audit**
 
@@ -248,4 +263,3 @@ Document issuer/audience/claim names, loopback-only bind, endpoints, and sanitiz
 - [ ] **Step 5: Commit**
 
 Commit as `test: prove authenticated remote mcp flow locally`.
-

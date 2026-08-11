@@ -50,10 +50,14 @@ The resulting public tool contract is a feature superset:
 - `get_transcript` keeps the new base's `lang`, `include_timestamps`, and
   `strip_ads` inputs and adds the existing
   `source=auto|youtube_subtitles|whisper` selection.
-- `source=auto` attempts YouTube subtitles first, then Groq Whisper, then local
-  CPU faster-whisper. The language, timestamp, and ad-filtering options apply
-  when the selected source can support them; the result explicitly reports
-  which options were applied.
+- `source=auto` attempts YouTube subtitles first. It enters the Groq Whisper
+  then local CPU faster-whisper chain only when the subtitle adapter raises the
+  explicit typed `SubtitleUnavailableError`; HTTP 429, authentication, timeout,
+  parse, and other subtitle failures are returned without fallback. Within that
+  chain, local Whisper is attempted only after an explicit typed Groq-unavailable
+  result, never after Groq 429, authentication, timeout, or parse failures. The
+  language, timestamp, and ad-filtering options apply when the selected source
+  can support them; the result explicitly reports which options were applied.
 - `get_video_info` is retained as a separate tool.
 - `analyze_video` accepts both direct media URLs from the new base and YouTube
   watch URLs through the existing controlled download-and-upload path.
@@ -92,7 +96,8 @@ MCP process must not interrupt the stdio fallback.
 The existing named Cloudflare Tunnel will gain one ingress rule:
 
 - Hostname: `youtube.openvm067.space`
-- Origin: the Remote MCP service on a dedicated `127.0.0.1` port
+- Origin: the Remote MCP service on one fixed, preflight-verified
+  `127.0.0.1` port persisted in the Remote MCP deployment configuration
 - Default unmatched traffic continues to return HTTP 404
 
 The origin will not listen on a public interface and no VPS inbound port will
@@ -102,9 +107,13 @@ locally for probes and controlled end-to-end tests.
 ## OAuth 2.1 Design
 
 Auth0 will run in a dedicated MCP tenant. ChatGPT will use Authorization Code
-with PKCE S256. Client identification will prefer Client ID Metadata Documents
-(CIMD); Dynamic Client Registration (DCR) is the fallback if the final Auth0
-tenant capability or ChatGPT connector flow requires it.
+with PKCE S256. Before public DNS is created or Cloudflare ingress is changed,
+the dedicated tenant must pass a live ChatGPT CIMD/PKCE compatibility gate,
+including discovery, authorization, callback, and token exchange. Dynamic
+Client Registration (DCR) is not an automatic alternative: it may be used only
+after separate approval and an explicit record of the DCR ACL, permitted domain-
+level connection, third-party-client grant, audience, scopes, and successful
+live token and MCP allowlist tests.
 
 The Remote MCP server will expose protected-resource metadata at:
 
@@ -128,8 +137,13 @@ The server will not trust an email string in an unverified request.
 
 ## Allowlist and Scopes
 
-An Auth0 Post-Login Action will enforce the approved email allowlist. A user
-outside the allowlist is denied before token issuance. For an approved user,
+An Auth0 Post-Login Action will enforce the approved email allowlist. Its
+`MCP_ALLOWED_EMAILS` secret must be a serialized JSON array of strings (or a
+locked Auth0 secret value with that exact JSON representation). It must parse
+strictly, trim and lowercase every entry, reject an empty array, non-string or
+empty entries, invalid JSON, and normalized duplicates. The Action must reject
+missing email, unverified email, or an email not in that exact normalized set
+before token issuance; it must never log an email address. For an approved user,
 the Action adds a namespaced `mcp_allowed=true` claim to the access token. The
 Remote MCP server checks that claim in addition to standard JWT validation.
 
@@ -149,12 +163,15 @@ in Auth0 configuration, not committed to this repository.
 
 The transport refactor must preserve these contracts:
 
-- `source=auto` prefers YouTube subtitles, then Groq Whisper, then local CPU
-  faster-whisper fallback.
+- `source=auto` preserves the subtitle-first contract: only an explicit
+  `SubtitleUnavailableError` may enter Groq Whisper then local CPU
+  faster-whisper fallback. It must not fall back for 429, authentication,
+  timeout, parse, or other backend failures.
 - `source=youtube_subtitles` uses only YouTube subtitles.
 - `source=whisper` uses only local CPU Whisper and never Gemini or Groq.
-- Transcript results report the actual source, engine, model, and detected
-  language.
+- Transcript results report the actual source (`youtube_subtitles`,
+  `groq_whisper`, or `whisper`), engine, model, and detected language; `auto`
+  is an input selection only and must never be reported as the output source.
 - `analyze_video` continues to use TwelveLabs and clearly reports its external
   upload/retention behavior. It supports both direct media URLs and the existing
   YouTube download path.
@@ -193,10 +210,18 @@ It runs as a dedicated user service with restart limits and explicit runtime
 environment injection. Existing system service units will not be edited;
 overrides must use user-level service units or drop-ins.
 
-Before changing Cloudflare ingress, the active configuration will be backed up
-with zstd. Rollback consists of removing the single hostname route, reloading
-Cloudflare Tunnel, and stopping the Remote MCP user service. The stdio/OpenAI
-Tunnel service remains available throughout.
+Cloudflare is operated by the existing system-level Docker
+`cloudflared.service`; this rollout does not introduce a second tunnel manager.
+Before changing its effective persistent configuration, the exact active config
+will be backed up with zstd. The fixed verified loopback port is stored in the
+persistent Remote MCP deployment configuration and used verbatim by ingress.
+Acceptance requires restart, loaded-config, and Cloudflare container proof,
+ingress-rule validation, regression probes for every existing hostname, and a
+rollback restore drill from the zstd backup. The stdio/OpenAI Tunnel wrapper is
+preservation-only: leave it untouched and prove local stdio `initialize` and
+`list_tools`. Its upstream organization-context
+`tunnel_active_organization_required` problem remains unresolved and is not a
+required live-healthy condition for this rollout.
 
 ## Error Handling
 
@@ -227,17 +252,24 @@ The deployment is complete only when all checks pass:
 8. Rate, body-size, and concurrency controls are exercised without blocking
    health or OAuth discovery.
 9. Logs and responses are scanned for credentials and sensitive runtime data.
-10. Stopping the Remote MCP service leaves the OpenAI Tunnel and stdio MCP
-    healthy.
-11. Cloudflare rollback is tested or dry-run validated against the exact route.
+10. A public Cloudflare E2E `source=whisper` canary completes and reports
+    `source=whisper`; public metadata, timeout, cancellation, and bounded
+    concurrency behavior are also exercised. Groq behavior is covered with a
+    fake-provider contract unless a separate provider-quota canary is approved.
+11. The untouched OpenAI Tunnel wrapper passes local stdio `initialize` and
+    `list_tools`; its unresolved upstream organization-context issue is recorded
+    but is not a required live-healthy condition.
+12. Cloudflare rollback restore is drilled from the zstd backup against the
+    exact route, with all existing hostname regressions rechecked.
 
 Local unit and integration tests are necessary but do not constitute completion
 without a real ChatGPT OAuth link and tool-call round trip.
 
 ## Risks and Mitigations
 
-- **Auth0 incompatibility:** Validate CIMD against the dedicated tenant early;
-  retain DCR as the bounded fallback.
+- **Auth0 incompatibility:** Require the live dedicated-tenant ChatGPT
+  CIMD/PKCE gate before public DNS; DCR is a separately approved, fully recorded
+  fallback with live token and allowlist evidence.
 - **Public quota abuse:** Enforce allowlist, claim, scopes, rate limits, and
   separate concurrency gates.
 - **Transport refactor regression:** Keep tool handlers transport-independent
@@ -249,8 +281,9 @@ without a real ChatGPT OAuth link and tool-call round trip.
   proxy timeouts, and verify with a representative transcription.
 - **Cloudflare routing regression:** Add one explicit hostname before the final
   404 rule, back up first, and verify every existing hostname after reload.
-- **Fallback drift:** Include a post-deployment stdio/OpenAI Tunnel regression
-  probe.
+- **Fallback drift:** Preserve the OpenAI Tunnel wrapper untouched and retain
+  only local stdio `initialize`/`list_tools` as its rollout regression probe;
+  do not misrepresent its unresolved organization-context issue as healthy.
 
 ## Deployment Inputs
 

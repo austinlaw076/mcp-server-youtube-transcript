@@ -4,7 +4,7 @@
 
 **Goal:** Configure a dedicated Auth0 tenant, deploy the Remote MCP user service, publish it through the existing Cloudflare Tunnel, and prove a real ChatGPT OAuth/tool round trip with rollback intact.
 
-**Architecture:** Auth0 issues scoped RS256 access tokens after a Post-Login email allowlist Action. A user-level service injects non-repository configuration from BWS and listens on loopback; the existing locally-managed Cloudflare Tunnel publishes one hostname before its catch-all 404 rule.
+**Architecture:** Auth0 issues scoped RS256 access tokens after a Post-Login email allowlist Action. A user-level service injects non-repository configuration from BWS and listens on a fixed verified loopback port persisted in deployment configuration; the existing system-level Docker `cloudflared.service` publishes one hostname before its catch-all 404 rule.
 
 **Tech Stack:** Auth0 tenant/Actions/API, BWS CLI, systemd user services, cloudflared 2026.3.0, Cloudflare DNS/Tunnel, MCP Inspector, ChatGPT Connector.
 
@@ -12,12 +12,18 @@
 
 - Hostname: `youtube.openvm067.space`.
 - Use the existing Cloudflare tunnel `7d08d601-1280-4b95-b03b-00b4ed9e18b6`.
-- Keep the Remote MCP origin on `127.0.0.1` and an explicitly verified unused port.
+- Keep the Remote MCP origin on `127.0.0.1` and one explicitly verified unused
+  port persisted in the Remote MCP deployment configuration.
 - Use a dedicated Auth0 tenant and explicit email allowlist.
 - Store Auth0 management/runtime secrets in BWS; never print secret values.
 - Back up material configuration with zstd before mutation.
-- Use user-level systemd units/drop-ins; do not edit existing service unit files directly.
-- Preserve and verify every existing Cloudflare hostname and the OpenAI Tunnel fallback.
+- Use user-level systemd units/drop-ins for the Remote MCP; do not edit existing
+  service unit files directly. Use the existing system-level Docker
+  `cloudflared.service` for the tunnel and prove its effective loaded config.
+- Preserve and verify every existing Cloudflare hostname. Preserve the OpenAI
+  Tunnel wrapper untouched; only local stdio `initialize`/`list_tools` is
+  required, while its upstream organization-context problem remains unresolved
+  and is not a rollout health requirement.
 
 ---
 
@@ -29,7 +35,8 @@
 - Create: `deploy/auth0/actions/mcp-email-allowlist.js`
 
 **Interfaces:**
-- Produces: dedicated tenant issuer, API audience, scopes, Action, and ChatGPT-compatible client-registration choice
+- Produces: dedicated tenant issuer, API audience, scopes, fail-closed Action,
+  and a live-proven ChatGPT CIMD/PKCE registration gate before public DNS
 
 - [ ] **Step 1: Create the dedicated tenant in the Auth0 dashboard**
 
@@ -39,23 +46,43 @@ Create one production tenant dedicated to this MCP service. Record only its publ
 
 Set identifier/audience to `https://youtube.openvm067.space`, signing algorithm RS256, and permissions `transcript:read` plus `video:analyze`.
 
-- [ ] **Step 3: Configure Authorization Code + PKCE client behavior**
+- [ ] **Step 3: Pass the mandatory live CIMD/PKCE gate before public DNS**
 
-Prefer CIMD when the tenant and ChatGPT connector expose it. If unavailable, enable DCR with the narrowest registration policy supported; record the selected method and the exact ChatGPT callback URL displayed by the connector.
+Using the dedicated tenant, complete a live ChatGPT CIMD Authorization Code +
+PKCE S256 flow: metadata discovery, authorization, callback, token exchange,
+and an allowlisted MCP discovery request. Record redacted evidence. Do not
+create public DNS or alter Cloudflare ingress until this gate passes.
 
-- [ ] **Step 4: Write the allowlist Action**
+- [ ] **Step 4: Use DCR only under separate approval, if CIMD cannot pass**
 
-Normalize `event.user.email` to lowercase, require `event.user.email_verified === true`, deny addresses absent from an Auth0 Action secret named `MCP_ALLOWED_EMAILS`, and set access-token claim `https://youtube.openvm067.space/mcp_allowed` to boolean true.
+DCR is a fallback only after explicit approval. Before enabling it, record the
+DCR ACL, permitted domain-level connection, third-party-client grant, audience,
+scopes, and exact ChatGPT callback URL. Then prove live token issuance and MCP
+allowlist acceptance/denial tests; otherwise stop the rollout.
 
-- [ ] **Step 5: Deploy Action and attach it to Post Login**
+- [ ] **Step 5: Write the fail-closed allowlist Action**
+
+Require `MCP_ALLOWED_EMAILS` to be a strictly parsed serialized JSON array of
+strings. Trim and lowercase entries into an exact set; deny invalid JSON, empty
+arrays, non-string/empty values, and normalized duplicates. Deny a missing,
+unverified, or non-member email before token issuance, do not log email
+addresses, and set access-token claim
+`https://youtube.openvm067.space/mcp_allowed` to boolean true only after all
+checks pass.
+
+- [ ] **Step 6: Deploy Action and attach it to Post Login**
 
 Use Auth0 CLI/deploy tooling after interactive administrator login. Export and diff tenant configuration to prove only the dedicated tenant changed.
 
-- [ ] **Step 6: Verify with two accounts**
+- [ ] **Step 7: Verify fail-closed behavior with controlled accounts and secrets**
 
-An allowlisted verified email receives the required audience/claims/scopes; a non-allowlisted account is denied before token issuance. Decode headers/claims only, never print full tokens.
+An allowlisted verified email receives the required audience/claims/scopes; a
+non-allowlisted, missing-email, and unverified-email case are denied before
+token issuance. Exercise invalid JSON, empty, invalid-entry, and duplicate
+normalized allowlists in a controlled Action test. Decode headers/claims only,
+never print full tokens or email addresses.
 
-- [ ] **Step 7: Commit declarative non-secret configuration**
+- [ ] **Step 8: Commit declarative non-secret configuration**
 
 Commit as `ops: define dedicated auth0 mcp tenant`.
 
@@ -99,7 +126,11 @@ Commit as `ops: add bws wrapper contract for remote mcp`.
 
 - [ ] **Step 1: Select and prove an unused loopback port**
 
-Use `ss -ltnp` and choose a port absent from listeners and existing service configs. Record it in the deployment report.
+Use `ss -ltnp` and existing service/config searches to choose a port absent from
+listeners and configuration. Store that exact numeric port in the persistent
+Remote MCP deployment configuration used by both the user service and
+Cloudflare ingress; record it in the deployment report and never substitute an
+ephemeral shell variable.
 
 - [ ] **Step 2: Write and verify the unit offline**
 
@@ -120,7 +151,7 @@ Commit as `ops: add remote mcp user service`.
 ### Task 4: Publish the hostname through the existing Cloudflare Tunnel
 
 **Files:**
-- Modify: `/home/austin/.cloudflared/config.yml`
+- Modify: the effective persistent config loaded by system-level Docker `cloudflared.service` (resolve and record exact path before mutation)
 - Create: `deploy/cloudflare/ingress-snippet.yml`
 - Create: a timestamped zstd backup beside the active configuration
 
@@ -129,17 +160,22 @@ Commit as `ops: add remote mcp user service`.
 
 - [ ] **Step 1: Resolve and validate exact mutation targets**
 
-Record current config checksum, tunnel UUID, service state, connector count, and all existing hostnames. Confirm the final rule is `http_status:404`.
+Inspect `systemctl cat cloudflared.service`, its Docker/container arguments, and
+the running container to resolve the exact loaded persistent config path. Record
+that config checksum, tunnel UUID, service state, container ID/image, connector
+count, and all existing hostnames. Confirm the final rule is `http_status:404`.
 
 - [ ] **Step 2: Create a zstd backup**
 
-Back up only the exact active config with timestamp and checksum; verify decompression with `zstd -t`.
+Back up only the exact loaded persistent config with timestamp and checksum;
+verify decompression with `zstd -t` and retain the path for the restore drill.
 
 - [ ] **Step 3: Add the hostname rule before catch-all**
 
-Export the verified port as `REMOTE_MCP_PORT`, then point
-`youtube.openvm067.space` to `http://127.0.0.1:${REMOTE_MCP_PORT}`. Keep every
-existing rule byte-for-byte except necessary insertion.
+Read the fixed verified port from persistent Remote MCP deployment configuration
+and point `youtube.openvm067.space` to that literal
+`http://127.0.0.1:<verified-port>` origin. Keep every existing rule byte-for-byte
+except necessary insertion; do not use a transient `REMOTE_MCP_PORT` variable.
 
 - [ ] **Step 4: Validate configuration before reload**
 
@@ -151,7 +187,10 @@ Use `cloudflared tunnel route dns 7d08d601-1280-4b95-b03b-00b4ed9e18b6 youtube.o
 
 - [ ] **Step 6: Reload the existing service and verify all routes**
 
-Restart only after offline validation. Check service state/logs, new public discovery/401 behavior, and each pre-existing hostname's expected status.
+Restart the existing system-level `cloudflared.service` only after offline
+validation. Prove service state, effective loaded-config checksum, replacement
+container identity/log readiness, new public discovery/401 behavior, ingress
+rule selection, and each pre-existing hostname's expected status.
 
 - [ ] **Step 7: Commit the non-secret snippet**
 
@@ -179,11 +218,18 @@ Confirm exactly three tools with the correct schemas and security requirements.
 
 - [ ] **Step 4: Run low-cost round trips**
 
-Call `get_video_info`, then a short subtitle-backed `get_transcript`. Confirm journal request arrival, actual-source metadata, and no credential material in logs.
+Call `get_video_info`, then a short subtitle-backed `get_transcript`, and a
+public Cloudflare-routed `source=whisper` canary. Confirm journal request
+arrival, actual-source metadata (`whisper` for the canary), and no credential
+material in logs.
 
 - [ ] **Step 5: Verify authorization boundaries**
 
-Use a token lacking `video:analyze` to prove denial. Run a real TwelveLabs analysis only with explicit quota-canary approval.
+Use a token lacking `video:analyze` to prove denial. Through the public
+Cloudflare route, exercise metadata availability during work, timeout behavior,
+client cancellation, and bounded concurrency. Cover Groq with a fake-provider
+contract; run a real Groq provider-quota canary only after separate approval.
+Run a real TwelveLabs analysis only with explicit quota-canary approval.
 
 - [ ] **Step 6: Verify non-allowlisted login denial**
 
@@ -204,7 +250,10 @@ Include timestamps, HTTP status, tool names, source metadata, service state, and
 
 - [ ] **Step 1: Stop only the Remote MCP user service**
 
-Confirm the public hostname fails closed while the existing OpenAI Tunnel service remains active/ready and stdio list-tools still succeeds.
+Confirm the public hostname fails closed. Leave the OpenAI Tunnel wrapper
+untouched and run local stdio `initialize` plus `list_tools`; record that its
+upstream `tunnel_active_organization_required` organization-context problem is
+unresolved and is not a required live-healthy condition for this rollout.
 
 - [ ] **Step 2: Restore Remote MCP and verify recovery**
 
@@ -212,7 +261,12 @@ Start the service and repeat public health, OAuth challenge, and one tool call.
 
 - [ ] **Step 3: Dry-run exact Cloudflare rollback**
 
-Validate the backed-up config, document the commands to restore it, and verify the DNS deletion target without deleting it during the dry run.
+Perform a rollback restore drill: validate the zstd backup, restore it to the
+exact effective config path with a recoverable saved copy of the changed config,
+restart the system-level Docker `cloudflared.service`, prove the restored config
+and container loaded it, and re-run all existing-hostname regressions. Restore
+the approved forward config after the drill and repeat the same proofs. Verify
+the DNS deletion target without deleting it.
 
 - [ ] **Step 4: Run security and secret scans**
 

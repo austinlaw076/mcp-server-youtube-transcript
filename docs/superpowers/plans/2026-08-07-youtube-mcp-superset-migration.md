@@ -10,9 +10,13 @@
 
 ## Global Constraints
 
-- Preserve `source=auto|youtube_subtitles|whisper` and always return the actual source.
+- Preserve `source=auto|youtube_subtitles|whisper` and always return the actual
+  source (`youtube_subtitles`, `groq_whisper`, or `whisper`; never `auto`).
 - `source=whisper` is local CPU-only and must never call Groq or Gemini.
-- `source=auto` orders YouTube subtitles, Groq Whisper, then local faster-whisper.
+- `source=auto` enters Groq Whisper then local faster-whisper only after an
+  explicit `SubtitleUnavailableError`; 429, authentication, timeout, parse, and
+  other backend failures return without fallback. Local Whisper follows Groq
+  only on an explicit typed Groq-unavailable result, never those failures.
 - Preserve new-base language selection, timestamps, ad filtering, Shorts/video-ID inputs, structured content, and annotations.
 - Preserve `get_video_info` and support both YouTube and direct media URLs in `analyze_video`.
 - Do not modify, stash, reset, or clean the existing dirty checkout.
@@ -138,7 +142,12 @@ Commit as `refactor: separate youtube tool core from stdio transport`.
 
 - [ ] **Step 1: Write the fallback-matrix tests**
 
-Use injected fakes to assert: subtitle success stops fallback; subtitle failure calls Groq; Groq failure calls local; `source=whisper` calls local only; `source=youtube_subtitles` never downloads audio; every result reports the actual source.
+Use injected fakes to assert: subtitle success stops fallback;
+`SubtitleUnavailableError` alone starts Groq then (only on typed
+Groq-unavailable) local Whisper; subtitle/Groq 429, authentication, timeout,
+and parse failures never fall back; `source=whisper` calls local only;
+`source=youtube_subtitles` never downloads audio; every result reports exactly
+`youtube_subtitles`, `groq_whisper`, or `whisper`, never `auto`.
 
 - [ ] **Step 2: Run tests and confirm missing pipeline failure**
 
@@ -154,7 +163,10 @@ Add `source` to `get_transcript`. Apply `lang`, timestamps, and chapter filterin
 
 - [ ] **Step 5: Run unit tests and a controlled local CPU canary**
 
-Run all tests, typecheck, build, then one short fixture through `source=whisper`. Confirm no Groq request and actual `source=whisper` metadata.
+Run all tests, typecheck, build, then one short fixture through `source=whisper`.
+Confirm no Groq request and actual `source=whisper` metadata. Cover Groq with
+the fake-provider contract; run a real provider-quota canary only when separately
+approved.
 
 - [ ] **Step 6: Commit**
 
@@ -251,4 +263,3 @@ Document every input, fallback order, external data transfer, BWS dependency, an
 - [ ] **Step 4: Commit**
 
 Commit as `docs: publish youtube mcp superset contract`.
-
